@@ -1,6 +1,6 @@
 import type { Context } from "hono";
 import type { AppEnv, Env } from "./types";
-import { actorOf, DIFF, esc, now } from "./types";
+import { actorOf, DIFF, esc, now, resolveSectionId } from "./types";
 import { questionsWithOptions, queryIn } from "./db";
 import { normalizeTerm, publishVocabForQuestions, similarTerms } from "./vocab";
 import { sanitizeHtml } from "./sanitize";
@@ -21,6 +21,11 @@ export async function loadGroups(db: D1Database, opts: { ids?: number[]; manage?
   const bind: any[] = [];
   if (!opts.manage) where.push("g.status='published'");
   if (opts.ids?.length) { where.push(`g.id IN (${opts.ids.map(() => "?").join(",")})`); bind.push(...opts.ids); }
+  let sectionNames: Record<number, string> = {};
+  try {
+    const sr = (await db.prepare("SELECT id,name FROM sections").all()).results as any[];
+    sectionNames = Object.fromEntries(sr.map((x) => [x.id, x.name]));
+  } catch { /* 迁移 006 前 */ }
   const groups = (await db.prepare(
     `SELECT g.*, c.name AS catalog_name FROM question_groups g LEFT JOIN catalog_nodes c ON c.id=g.catalog_node_id WHERE ${where.join(" AND ")} ORDER BY g.code`,
   ).bind(...bind).all()).results as any[];
@@ -56,6 +61,7 @@ export async function loadGroups(db: D1Database, opts: { ids?: number[]; manage?
     g.children = items.filter((i) => i.group_id === g.id)
       .map((i) => childById.get(i.question_id) ? { ...childById.get(i.question_id), sub_label: i.sub_label || "", sort_order: i.sort_order, group_id: g.id, group_code: g.code } : null)
       .filter(Boolean);
+    g.section = g.section_id ? sectionNames[g.section_id] || null : null;
     g.child_ids = g.children.map((q: any) => q.id);
     g.child_count = g.children.length;
     g.total_score = g.children.reduce((s: number, q: any) => s + (+q.default_score || 0), 0);
@@ -141,6 +147,7 @@ function parseGroupInput(body: any) {
     material: body.material && typeof body.material === "object" ? body.material : null,
     children: Array.isArray(body.children) ? body.children : null,
     source_type: String(body.source_type ?? "").trim(),
+    section_raw: body.section_id ?? body.section ?? null,
     status: STATUSES.includes(body.status) ? body.status : (body.status ? "__invalid__" : "published"),
     catalog_node_id: body.catalog_node_id ? +body.catalog_node_id : null,
     material_id: body.material_id ? +body.material_id : null,
@@ -194,7 +201,7 @@ export async function createGroupCore(
   if (input.children?.length) {
     for (const child of input.children) {
       const r = await createQuestionCore(db, {
-        status: input.status, catalog_node_id: input.catalog_node_id,
+        status: input.status, catalog_node_id: input.catalog_node_id, section: input.section_raw,
         material_id: input.material_id, source_ref: input.source_ref, ...child,
       }, actor);
       if (r.error) return { error: `小题录入失败：${r.error}`, status: r.status || 400 };
@@ -202,15 +209,17 @@ export async function createGroupCore(
       createdWarnings.push(...(r.warnings || []));
     }
   }
+  const sec = await resolveSectionId(db, { section: input.section_raw });
+  if (sec.error) return { error: sec.error, status: 400 };
   const err = await validateChildren(db, input.child_ids);
   if (err) return { error: err, status: 400 };
   const code = await nextGroupCode(db);
   const ts = now();
   const row = await db.prepare(
-    `INSERT INTO question_groups(code,title,stem_html,stem_text,material_id,catalog_node_id,status,version,source_type,source_ref,extra_json,created_by,created_at,updated_at)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+    `INSERT INTO question_groups(code,title,stem_html,stem_text,material_id,catalog_node_id,section_id,status,version,source_type,source_ref,extra_json,created_by,created_at,updated_at)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
   ).bind(code, input.title, input.stem_html || (input.stem_text ? `<p>${esc(input.stem_text)}</p>` : ""), input.stem_text,
-    input.material_id, input.catalog_node_id, input.status, 1, input.source_type || "手动组装", input.source_ref,
+    input.material_id, input.catalog_node_id, sec.id ?? null, input.status, 1, input.source_type || "手动组装", input.source_ref,
     input.difficulty_override != null ? JSON.stringify({ difficulty_override: input.difficulty_override }) : null,
     actor, ts, ts).first<any>();
   await syncChildren(db, row.id, input.child_ids);

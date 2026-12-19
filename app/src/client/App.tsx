@@ -23,8 +23,8 @@ const VIEW_LABEL: Record<View, string> = {
 };
 const BANK_MENU: View[] = ["browse", "manage", "books", "catalog", "tags", "papers"];
 
-interface Filters { catalog: string; kp: string; qtype: string; diff: string; tag: string; q: string }
-const emptyFilters: Filters = { catalog: "", kp: "", qtype: "", diff: "", tag: "", q: "" };
+interface Filters { catalog: string; kp: string; qtype: string; diff: string; tag: string; q: string; section: string }
+const emptyFilters: Filters = { catalog: "", kp: "", qtype: "", diff: "", tag: "", q: "", section: "" };
 
 function childrenOf(catalog: CatalogNode[], parentId: number | null) {
   return catalog.filter((n) => (n.parent_id ?? null) === parentId);
@@ -262,7 +262,7 @@ export default function App() {
         <div className="flex h-11 items-center gap-1.5 px-2.5 sm:px-3">
           <div className="flex items-center gap-2.5 pr-2">
             <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary font-song text-[15px] font-bold text-white">题</span>
-            <span className="text-[15px] font-semibold whitespace-nowrap">语文题库</span>
+            <span className="text-[15px] font-semibold whitespace-nowrap">owner语文题库</span>
             {meta && <Tag>{meta.env === "dev" ? "开发环境" : "生产环境"}</Tag>}
           </div>
           <nav className="hidden items-center gap-0.5 lg:flex">
@@ -300,7 +300,7 @@ export default function App() {
               <span className="pointer-events-none absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-cinnabar px-1 text-[10px] text-white">{basket.length}</span>
             )}
           </span>
-          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary font-song text-[13px] font-bold text-white" title="管理员">管</span>
+          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary font-song text-[13px] font-bold text-white" title="owner">刘</span>
           <IconLink icon="logout" label="退出登录" variant="quiet" href="/logout" />
         </div>
         {/* 页签栏 */}
@@ -354,7 +354,7 @@ export default function App() {
                 <Button variant="ghost" onClick={() => go("apikeys")}>API 接口</Button>
               </div>
               <p className="mt-2.5 text-[13px] leading-6 text-muted">
-                流程：先在「我的试卷」新增试卷，再到题库浏览勾选题目批量插入；
+                owner，流程：先在「我的试卷」新增试卷，再到题库浏览勾选题目批量插入；
                 新题目把 PDF / Word 发给 Muse 对话录入，单题出错在「题目管理」手动改；
                 试卷确认后对话说一句「导出某份试卷」，即可拿到精修版 Word / PDF。
               </p>
@@ -404,6 +404,7 @@ export default function App() {
                 diff={filters.diff} onDiff={(v) => applyFilters({ ...filters, diff: v }, true)}
                 kp={filters.kp} onKp={(v) => applyFilters({ ...filters, kp: v }, true)} knowledge={domainKnowledge}
                 tag={filters.tag} onTag={(v) => applyFilters({ ...filters, tag: v }, true)} tags={meta?.tags ?? []}
+                section={filters.section} onSection={(v) => applyFilters({ ...filters, section: v }, true)} sections={meta?.sections ?? []}
                 q={filters.q} onQ={(v) => applyFilters({ ...filters, q: v })}
                 onSearch={() => loadQuestions(filters).catch((e) => setError(e.message))}
                 onReset={() => { setOnlyCurrentBook(false); applyFilters(emptyFilters, true); }}
@@ -427,7 +428,7 @@ export default function App() {
                 <IconButton icon="plus" label="新增试卷" onClick={() => go("papers")} />
                 <IconButton icon="eraser" label="清空已选" disabled={!basket.length} onClick={() => persist([])} />
               </Card>
-              {/* 命中摘要放进顶部分页中间空白处（2026-12-18 定），不单独占一行；底部不重复 */}
+              {/* 命中摘要放进顶部分页中间空白处（owner 2026-12-18 定），不单独占一行；底部不重复 */}
               <div className="mt-2">
                 <Pagination total={units.length} page={browsePagination.page} pageSize={browsePagination.pageSize}
                   onPage={browsePagination.setPage} onPageSize={browsePagination.setPageSize}

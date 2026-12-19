@@ -12,7 +12,7 @@ import { createBackup, backupStatus } from "./backup";
 import { createKnowledge, createTag } from "./vocab";
 import { createGroup, updateGroup, deleteGroup, removeGroupItem } from "./groups";
 import { apiDocs, createApiKey, listApiKeys, revokeApiKey, whoami } from "./apikeys";
-import { createCatalogNode, createMaterial, getMaterial, importPaper, recordPaperUsage, updateCatalogNode, updateMaterial, uploadAttachment } from "./ingest";
+import { assignSection, createCatalogNode, createMaterial, getMaterial, importPaper, recordPaperUsage, updateCatalogNode, updateMaterial, uploadAttachment } from "./ingest";
 import { SPA_HTML } from "./spa-html";
 import { scheduledCleanup } from "./cleanup";
 
@@ -56,6 +56,7 @@ app.put("/api/materials/:id", updateMaterial);
 app.post("/api/catalog", createCatalogNode);
 app.put("/api/catalog/:id", updateCatalogNode);
 app.post("/api/import", importPaper);
+app.post("/api/questions/section", assignSection);
 app.post("/api/papers/:id/usage", recordPaperUsage);
 app.get("/api/basket", getBasket);
 app.post("/api/basket", setBasket);

@@ -26,6 +26,7 @@ export interface Meta {
   catalog: CatalogNode[];
   domains?: Domain[];
   knowledge: KnowledgePoint[];
+  sections?: { id: number; code: string; name: string; question_count?: number }[];
   qtypes: string[];
   tags: string[];
   tag_counts?: { name: string; question_count: number; status?: string }[];
@@ -63,6 +64,8 @@ export interface Question {
   default_score?: number;
   used_count?: number;
   knowledge: string[];
+  section_id?: number | null;
+  section?: string | null;
   options: Option[];
   material?: { id: number; title?: string; body_html?: string; body_text?: string } | null;
   kind?: "single";
@@ -95,6 +98,8 @@ export interface QuestionGroup {
   difficulty_override?: number | null;
   knowledge: string[];
   tags: string[];
+  section_id?: number | null;
+  section?: string | null;
   matched_child_ids?: number[];
   matched_count?: number;
 }
@@ -162,6 +167,7 @@ export interface QuestionInput {
   est_minutes: number | null;
   status: string;
   catalog_node_id: number | null;
+  section_id?: number | null;
   knowledge_ids: number[];
   tags: string[];
   options: { label: string; content_text: string; is_correct: number }[];

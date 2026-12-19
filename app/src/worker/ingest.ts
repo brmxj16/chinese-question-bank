@@ -2,7 +2,7 @@
 // 使用记录回写、整卷批量导入。网页不加菜单，仅供 api_key / 登录调用，scope 见 apikeys.ts。
 import type { Context } from "hono";
 import type { AppEnv } from "./types";
-import { actorOf, now } from "./types";
+import { actorOf, now, resolveSectionId } from "./types";
 import { sanitizeHtml } from "./sanitize";
 import { createQuestionCore } from "./manage";
 import { createGroupCore } from "./groups";
@@ -217,4 +217,34 @@ export async function importPaper(c: Ctx) {
     ok: true, import_batch_id: batch.id, material_ids: materialIds,
     questions: created, groups: groupsCreated, warnings,
   }, 201);
+}
+
+/** POST /api/questions/section 批量定板块 {question_ids,group_ids,section}（组级联小题） */
+export async function assignSection(c: Ctx) {
+  const body = (await c.req.json().catch(() => ({}))) as any;
+  const sec = await resolveSectionId(c.env.DB, body);
+  if (sec.error || !sec.id) return c.json({ error: sec.error || "section 必填" }, 400);
+  const qids: number[] = Array.isArray(body.question_ids) ? body.question_ids.map(Number).filter(Boolean) : [];
+  const gids: number[] = Array.isArray(body.group_ids) ? body.group_ids.map(Number).filter(Boolean) : [];
+  if (!qids.length && !gids.length) return c.json({ error: "question_ids/group_ids 至少给一个" }, 400);
+  const db = c.env.DB;
+  let questions = 0, groups = 0;
+  for (let i = 0; i < qids.length; i += 90) {
+    const part = qids.slice(i, i + 90);
+    const r: any = await db.prepare(`UPDATE questions SET section_id=?,updated_at=? WHERE id IN (${part.map(() => "?").join(",")}) AND deleted_at IS NULL`)
+      .bind(sec.id, now(), ...part).run();
+    questions += r.meta?.changes || 0;
+  }
+  for (const gid of gids) {
+    const r: any = await db.prepare("UPDATE question_groups SET section_id=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(sec.id, now(), gid).run();
+    groups += r.meta?.changes || 0;
+    const kids = (await db.prepare("SELECT question_id FROM question_group_items WHERE group_id=?").bind(gid).all()).results as any[];
+    for (let i = 0; i < kids.length; i += 90) {
+      const part = kids.slice(i, i + 90).map((k) => k.question_id);
+      await db.prepare(`UPDATE questions SET section_id=?,updated_at=? WHERE id IN (${part.map(() => "?").join(",")})`)
+        .bind(sec.id, now(), ...part).run();
+    }
+  }
+  await audit(db, "section", sec.id, "assign", { questions, groups }, actorOf(c.get("auth")));
+  return c.json({ ok: true, section_id: sec.id, questions, groups });
 }

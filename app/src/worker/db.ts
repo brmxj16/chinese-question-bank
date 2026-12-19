@@ -36,7 +36,13 @@ export async function questionsWithOptions(db: D1Database, rows: any[], options:
        WHERE gi.question_id IN ({ph})`, ids);
     membership = Object.fromEntries(gr.map((x) => [x.question_id, x]));
   } catch { /* 迁移 003 前无复合题表 */ }
+  let sectionNames: Record<number, string> = {};
+  try {
+    const sr = (await db.prepare("SELECT id,name FROM sections").all()).results as any[];
+    sectionNames = Object.fromEntries(sr.map((x) => [x.id, x.name]));
+  } catch { /* 迁移 006 前 */ }
   for (const r of rows) {
+    r.section = r.section_id ? sectionNames[r.section_id] || null : null;
     const m = membership[r.id];
     r.group_id = m?.group_id ?? null;
     r.group_code = m?.group_code ?? null;

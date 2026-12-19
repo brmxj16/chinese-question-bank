@@ -4,7 +4,7 @@ import { Card, IconButton, Tag, TagList } from "./ui";
 import { MaterialBody, isDuplicateTitle, normalizeRichHtml } from "./material";
 import { qtypeLabel } from "../../shared/qtype";
 
-// 题库浏览卡片（2026-12-18 界面优化）：
+// 题库浏览卡片（owner 2026-12-18 界面优化）：
 // - 不显示题目编号（单题/复合题/小题编号全隐藏，搜索编号仍可用）
 // - 复合题借参考布局的信息层级：顶部一行少量标签+右侧图标操作，材料纯文本无灰盒，
 //   小题细左边线分隔、序号灰色，答案同行并以浅底色区分，底部一行小字来源/小题数
@@ -81,7 +81,7 @@ export default function QuestionCard({
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
           <Tag>{qtypeLabel(q.qtype)}</Tag>
           <DifficultyTag q={q} />
-          <TagList max={2} items={[...q.knowledge.map((k) => ({ label: k })), ...(q.tags || []).map((t) => ({ label: t, tone: "warn" as const }))]} />
+          <TagList max={2} items={[...(q.section ? [{ label: q.section, tone: "warn" as const }] : []), ...q.knowledge.map((k) => ({ label: k })), ...(q.tags || []).map((t) => ({ label: t, tone: "warn" as const }))]} />
           {!!q.used_count && <span className="text-xs text-cinnabar">已用 {q.used_count} 次</span>}
           <ScoreTag score={q.default_score ?? 5} />
         </div>
@@ -147,7 +147,7 @@ export function CompositeCard({
   autoExpand?: boolean;
 }) {
   const [showAll, setShowAll] = useState(false);
-  // 题库浏览复合题默认展开（2026-12-18 04:10 最新口径，取代同日两处折叠）：
+  // 题库浏览复合题默认展开（owner 2026-12-18 04:10 最新口径，取代同日两处折叠）：
   // 浏览页默认展开材料+全部小题，可手动收起；搜索命中小题时确保展开并高亮。
   // 题目管理仍默认折叠（QuestionManage 独立状态，不受此影响）。
   const [expanded, setExpanded] = useState(true);
@@ -170,6 +170,7 @@ export function CompositeCard({
           <TagList
             max={3}
             items={[
+              ...(g.section ? [{ label: g.section, tone: "warn" as const }] : []),
               ...g.knowledge.map((k) => ({ label: k })),
               ...(g.tags || []).map((t) => ({ label: t, tone: "warn" as const })),
             ]}
@@ -229,7 +230,7 @@ export function CompositeCard({
                       <span className="text-[13px] text-muted">{q.sub_label || `（${idx + 1}）`}</span>
                       <Tag>{qtypeLabel(q.qtype)}</Tag>
                       <DifficultyTag q={q} />
-                      <TagList max={2} items={[...q.knowledge.map((k) => ({ label: k })), ...(q.tags || []).map((t) => ({ label: t, tone: "warn" as const }))]} />
+                      <TagList max={2} items={[...(q.section ? [{ label: q.section, tone: "warn" as const }] : []), ...q.knowledge.map((k) => ({ label: k })), ...(q.tags || []).map((t) => ({ label: t, tone: "warn" as const }))]} />
                       <ScoreTag score={q.default_score ?? 5} />
                     </div>
                     <div className="mt-0.5 font-song text-[14px] leading-6">

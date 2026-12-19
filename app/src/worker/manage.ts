@@ -2,7 +2,7 @@
 // 删除为软删除（deleted_at），编号永不复用；已入试卷的题目靠 paper_items 快照不受影响。
 import type { Context } from "hono";
 import type { AppEnv, Env } from "./types";
-import { actorOf, esc, now } from "./types";
+import { actorOf, esc, now, resolveSectionId } from "./types";
 import { questionsWithOptions } from "./db";
 import { domainLabel, domainOfCatalog, normalizeTerm, publishVocabForQuestions, similarTerms } from "./vocab";
 import { sanitizeHtml } from "./sanitize";
@@ -35,6 +35,8 @@ interface QuestionInput {
   stem_html: string;
   answer_html: string;
   material_id: number | null;
+  section_id: number | null;
+  section_raw: any;
   knowledge_names: string[];
   source_type: string;
   extra_json: string | null;
@@ -75,6 +77,8 @@ function parseInput(body: any): { input?: QuestionInput; error?: string } {
       stem_html: body.stem_html ? sanitizeHtml(body.stem_html) : "",
       answer_html: body.answer_html ? sanitizeHtml(body.answer_html) : "",
       material_id: body.material_id ? +body.material_id : null,
+      section_id: null,
+      section_raw: body.section_id ?? body.section ?? null,
       knowledge_names: [...new Set<string>((Array.isArray(body.knowledge_names) ? body.knowledge_names : []).map((x: any) => String(x).trim()).filter(Boolean))],
       source_type: String(body.source_type ?? "").trim(),
       extra_json: body.extra_json == null ? null : (typeof body.extra_json === "string" ? body.extra_json : JSON.stringify(body.extra_json)),
@@ -224,6 +228,9 @@ export async function createQuestionCore(
     const mat = await db.prepare("SELECT id FROM materials WHERE id=? AND deleted_at IS NULL").bind(input.material_id).first();
     if (!mat) return { error: "材料不存在", status: 400 };
   }
+  const sec = await resolveSectionId(db, { section: input.section_raw });
+  if (sec.error) return { error: sec.error, status: 400 };
+  input.section_id = sec.id ?? null;
   const nameError = await resolveKnowledgeNames(db, input, actor);
   if (nameError) return { error: nameError, status: 400 };
   const kpError = await validateKnowledgeDomain(db, input);
@@ -234,6 +241,7 @@ export async function createQuestionCore(
   const values: Record<string, any> = {
     code,
     material_id: input.material_id,
+    section_id: input.section_id,
     catalog_node_id: input.catalog_node_id,
     qtype: input.qtype,
     stem_html: input.stem_html || `<p>${esc(input.stem_text)}</p>`,
@@ -286,6 +294,9 @@ export async function updateQuestion(c: Ctx) {
     const node = await db.prepare("SELECT id FROM catalog_nodes WHERE id=?").bind(input.catalog_node_id).first();
     if (!node) return c.json({ error: "目录节点不存在" }, 400);
   }
+  const sec = await resolveSectionId(db, { section: input.section_raw });
+  if (sec.error) return c.json({ error: sec.error }, 400);
+  input.section_id = sec.id ?? old.section_id ?? null;
   const nameError = await resolveKnowledgeNames(db, input, actorOf(c.get("auth")));
   if (nameError) return c.json({ error: nameError }, 400);
   const kpError = await validateKnowledgeDomain(db, input);
@@ -299,6 +310,7 @@ export async function updateQuestion(c: Ctx) {
   const cols = await tableColumns(db, "questions");
   const values: Record<string, any> = {
     material_id: input.material_id ?? old.material_id ?? null,
+    section_id: input.section_id,
     catalog_node_id: input.catalog_node_id,
     qtype: input.qtype,
     stem_html: input.stem_html || `<p>${esc(input.stem_text)}</p>`,

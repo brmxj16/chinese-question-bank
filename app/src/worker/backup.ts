@@ -30,12 +30,13 @@ const TABLES = [
   "import_batches",
   "question_revisions",
   "meta",
+  "sections",
 ];
 
 /** POST /api/backup 全量快照写 R2 backups/question-bank-YYYY-MM-DD.json */
 export async function createBackup(c: Ctx) {
-  // schema_version 5：新增 api_keys 表，但快照不导出 key（哈希也不进快照，防泄露；恢复后需重建 key）
-  const snapshot: Record<string, any> = { schema_version: 5, exported_at: now(), env: c.env.ENV_NAME || "prod", api_keys_excluded: true };
+  // schema_version 6：新增 sections 板块表（题目/组 section_id 随行导出）；api_keys 表，但快照不导出 key（哈希也不进快照，防泄露；恢复后需重建 key）
+  const snapshot: Record<string, any> = { schema_version: 6, exported_at: now(), env: c.env.ENV_NAME || "prod", api_keys_excluded: true };
   for (const t of TABLES) {
     try {
       snapshot[t] = (await c.env.DB.prepare(`SELECT * FROM ${t}`).all()).results;
@@ -56,7 +57,7 @@ export async function createBackup(c: Ctx) {
     .bind(snapshot.exported_at)
     .run()
     .catch(() => {});
-  return c.json({ ok: true, key, schema_version: 5, questions: snapshot.questions.length, groups: snapshot.question_groups.length, papers: snapshot.papers.length });
+  return c.json({ ok: true, key, schema_version: 6, questions: snapshot.questions.length, groups: snapshot.question_groups.length, papers: snapshot.papers.length });
 }
 
 /** GET /api/backup 最近备份状态 */

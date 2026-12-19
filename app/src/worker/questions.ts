@@ -8,6 +8,11 @@ type Ctx = Context<AppEnv>;
 /** GET /api/meta 筛选项与环境（含各节点/知识点/标签题量与总览统计，供管理后台只读展示） */
 export async function meta(c: Ctx) {
   const db = c.env.DB;
+  const sections = await db.prepare(
+    `SELECT s.id,s.code,s.name,s.sort_order,
+       (SELECT COUNT(*) FROM questions q WHERE q.section_id=s.id AND q.status='published' AND q.deleted_at IS NULL) AS question_count
+     FROM sections s WHERE s.status='active' ORDER BY s.sort_order`).all()
+    .catch(() => ({ results: [] as any[] }));
   const [catalog, kp, qtypes, tags, stats] = await Promise.all([
     db
       .prepare(
@@ -85,6 +90,7 @@ export async function meta(c: Ctx) {
     catalog: catalog.results,
     domains,
     knowledge,
+    sections: sections.results,
     qtypes: [...new Set([...(qtypes.results as any[]).map((r) => r.qtype), ...((stats?.groups || 0) > 0 ? ["composite"] : [])])],
     tags: (tags.results as any[]).filter((r) => (r.status || 'published') !== 'draft').map((r) => r.name),
     tag_counts: tags.results,
@@ -121,6 +127,10 @@ export async function listQuestions(c: Ctx) {
           (WITH RECURSIVE sub3(id) AS (SELECT ? UNION ALL SELECT n.id FROM catalog_nodes n JOIN sub3 ON n.parent_id=sub3.id) SELECT id FROM sub3))` : ""})`,
     );
     bind.push(+p.get("catalog")!, +p.get("catalog")!, ...(grouped ? [+p.get("catalog")!] : []));
+  }
+  if (p.get("section")) {
+    where.push("(q.section_id=? OR EXISTS(SELECT 1 FROM question_group_items gi JOIN question_groups g ON g.id=gi.group_id WHERE gi.question_id=q.id AND g.deleted_at IS NULL AND g.section_id=?))");
+    bind.push(+p.get("section")!, +p.get("section")!);
   }
   if (p.get("kp")) {
     where.push("EXISTS(SELECT 1 FROM question_knowledge qk WHERE qk.question_id=q.id AND qk.knowledge_id=?)");

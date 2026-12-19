@@ -22,7 +22,7 @@ function emptyInput(): QuestionInput {
   return {
     stem_text: "", answer_text: "", explanation: "", qtype: "choice", difficulty: 3,
     ability_level: "理解", default_score: 5, est_minutes: null, status: "published",
-    catalog_node_id: null, knowledge_ids: [], tags: [],
+    catalog_node_id: null, section_id: null, knowledge_ids: [], tags: [],
     options: ["A", "B", "C", "D"].map((label) => ({ label, content_text: "", is_correct: 0 })),
     source_ref: "",
   };
@@ -32,7 +32,7 @@ function toInput(q: Question): QuestionInput {
     stem_text: q.stem_text || "", answer_text: q.answer_text || "", explanation: q.explanation || "",
     qtype: q.qtype, difficulty: q.difficulty || 3, ability_level: q.ability_level || "",
     default_score: q.default_score ?? 5, est_minutes: q.est_minutes ?? null,
-    status: q.status || "published", catalog_node_id: q.catalog_node_id ?? null,
+    status: q.status || "published", catalog_node_id: q.catalog_node_id ?? null, section_id: q.section_id ?? null,
     knowledge_ids: q.knowledge_ids || [], tags: q.tags || [],
     options: (q.options || []).map((o) => ({ label: o.label, content_text: o.content_text, is_correct: o.is_correct ? 1 : 0 })),
     source_ref: q.source_ref || "",
@@ -48,7 +48,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
   const [rows, setRows] = useState<Question[]>([]);
   const [units, setUnits] = useState<QuestionUnit[]>([]);
   const [matchStats, setMatchStats] = useState<{ matched_questions: number; matched_groups: number; matched_singles: number; units: number } | null>(null);
-  const [openGroupIds, setOpenGroupIds] = useState<Set<number>>(new Set()); // 复合题默认折叠（2026-12-18 03:31 新定），仅记录展开的组
+  const [openGroupIds, setOpenGroupIds] = useState<Set<number>>(new Set()); // 复合题默认折叠（owner 2026-12-18 03:31 新定），仅记录展开的组
   const hadChildFilterRef = useRef(false);
   const [editingGroup, setEditingGroup] = useState<QuestionGroup | null>(null);
   const [groupForm, setGroupForm] = useState<GroupInput>({ title: "", stem_text: "", status: "published", catalog_node_id: null, tags: [], child_ids: [], source_ref: "", difficulty_override: null });
@@ -64,13 +64,14 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
   const [bookId, setBookId] = useState("");
   const [kp, setKp] = useState("");
   const [tag, setTag] = useState("");
+  const [section, setSection] = useState("");
   const [editing, setEditing] = useState<Question | null>(null);
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState<QuestionInput>(emptyInput());
   const [tagsText, setTagsText] = useState("");
   const [saving, setSaving] = useState(false);
   const [openMaterialId, setOpenMaterialId] = useState<number | null>(null);
-  // 批量发布勾选（2026-12-18）：单题/子题走 question_ids，复合题整组走 group_ids
+  // 批量发布勾选（owner 2026-12-18）：单题/子题走 question_ids，复合题整组走 group_ids
   const [selQ, setSelQ] = useState<Set<number>>(new Set());
   const [selG, setSelG] = useState<Set<number>>(new Set());
   const [confirmPublish, setConfirmPublish] = useState(false);
@@ -78,13 +79,13 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
   const [publishing, setPublishing] = useState(false);
   const clearSelection = useCallback(() => { setSelQ(new Set()); setSelG(new Set()); }, []);
   // 筛选变化清空勾选，避免把看不见的题误发布（翻页不清空，跨页勾选保留）
-  useEffect(() => { clearSelection(); }, [q, qtype, diff, status, catalog, bookId, kp, tag, subjectId, gradeId, clearSelection]);
+  useEffect(() => { clearSelection(); }, [q, qtype, diff, status, catalog, bookId, kp, tag, section, subjectId, gradeId, clearSelection]);
   // 分页：筛选后题目单元（复合题整组算 1 单元）；筛选/搜索/目录/册别变化回到第 1 页
   const recycleUnits = status === "deleted" && recycle
     ? [...recycle.groups.map((g) => ({ kind: "group" as const, g })), ...recycle.singles.map((row) => ({ kind: "single" as const, row }))]
     : [];
   const managePagination = usePagination(status === "deleted" ? recycleUnits.length : units.length,
-    [q, qtype, diff, status, catalog, bookId, kp, tag, subjectId, gradeId].join("|"));
+    [q, qtype, diff, status, catalog, bookId, kp, tag, section, subjectId, gradeId].join("|"));
   const pagedUnits = paginate(units, managePagination.page, managePagination.pageSize);
   const pagedRecycle = paginate(recycleUnits, managePagination.page, managePagination.pageSize);
 
@@ -97,12 +98,12 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
         return;
       }
       setRecycle(null);
-      const params = new URLSearchParams({ manage: "1", q, qtype, diff, status, catalog: catalog || bookId, kp, tag });
+      const params = new URLSearchParams({ manage: "1", q, qtype, diff, status, catalog: catalog || bookId, kp, tag, section });
       const d = await fetchQuestions(params);
       setRows(d.questions);
       setUnits(d.units || d.questions);
       setMatchStats(d.stats || null);
-      // 复合题默认折叠只显组行摘要（2026-12-18 03:31 新定，推翻此前默认展开）；
+      // 复合题默认折叠只显组行摘要（owner 2026-12-18 03:31 新定，推翻此前默认展开）；
       // 例外：搜索/筛选命中小题时所属组默认展开并高亮（管理搜小题编号定位展开）。
       // 目录/状态筛选不触发展开；清除子题筛选后恢复默认折叠。
       const childFilter = !!(q || qtype || diff || kp || tag);
@@ -116,7 +117,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
       setOpenMaterialId(null); // 单题材料维持默认折叠
     } catch (e) { fail("题目列表加载失败：" + (e as Error).message); }
     finally { setLoading(false); }
-  }, [q, qtype, diff, status, catalog, bookId, kp, tag, fail]);
+  }, [q, qtype, diff, status, catalog, bookId, kp, tag, section, fail]);
 
   useEffect(() => { const t = setTimeout(load, 200); return () => clearTimeout(t); }, [load]);
   // 弹窗 Esc 关闭（不保存）
@@ -155,7 +156,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
     return parts;
   }, [catalogById]);
 
-  // 目录显示全称精确到册别（2026-12-18 定）：科目+年级+册别拼接如「语文六年级上册」；
+  // 目录显示全称精确到册别（owner 2026-12-18 定）：科目+年级+册别拼接如「语文六年级上册」；
   // 底层 catalog_node_id 仍精确到课文，筛选不变；无册别祖先时兜底现有目录名。
   const catalogFullName = useCallback((catalogId: number | null | undefined, fallback?: string) => {
     if (catalogId == null) return fallback || "—";
@@ -196,7 +197,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
   };
   const pickBook = (id: string) => { setBookId(id); setCatalog(""); setKp(""); };
   const resetFilters = () => {
-    setQ(""); setQtype(""); setDiff(""); setStatus(""); setCatalog(""); setKp(""); setTag("");
+    setQ(""); setQtype(""); setDiff(""); setStatus(""); setCatalog(""); setKp(""); setTag(""); setSection("");
   };
   const scopedCatalogOptions = useMemo(() => {
     if (!bookId) return [];
@@ -297,7 +298,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
     [ids[idx], ids[j]] = [ids[j], ids[idx]];
     setGroupForm({ ...groupForm, child_ids: ids });
   };
-  // 复合题始终为一体（2026-12-18 定）：不提供拆分操作，只有删除整组
+  // 复合题始终为一体（owner 2026-12-18 定）：不提供拆分操作，只有删除整组
   const delGroup = async (g: QuestionGroup) => {
     if (!confirm(`删除复合题 ${g.code} 及全部 ${g.child_count} 道小题？\n软删除：编号保留、已入试卷快照保留，但题库里不再显示。`)) return;
     try {
@@ -416,6 +417,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
         diff={diff} onDiff={setDiff}
         kp={kp} onKp={setKp} knowledge={filterKnowledge}
         tag={tag} onTag={setTag} tags={(meta?.tag_counts ?? []).map((t) => t.name)}
+        section={section} onSection={setSection} sections={meta?.sections ?? []}
         q={q} onQ={setQ}
         onSearch={() => load()}
         onReset={resetFilters}
@@ -491,6 +493,12 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
                 {[...new Set([...Object.keys(QTYPE_LABELS), ...(meta?.qtypes ?? []), form.qtype].filter((t) => t && t !== "composite"))].map((t) => (
                   <option key={t} value={t}>{qtypeLabel(t)}</option>
                 ))}
+              </Select>
+            </label>
+            <label className="text-xs text-muted">板块
+              <Select value={form.section_id ?? ""} onChange={(e) => setForm({ ...form, section_id: e.target.value ? +e.target.value : null })} className="mt-0.5 block w-28">
+                <option value="">（未定）</option>
+                {(meta?.sections ?? []).map((sec) => <option key={sec.id} value={sec.id}>{sec.name}</option>)}
               </Select>
             </label>
             <label className="text-xs text-muted">难度（1–5）

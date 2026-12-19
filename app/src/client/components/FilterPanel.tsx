@@ -1,4 +1,4 @@
-// 题库浏览与题目管理共用的顶部筛选面板（2026-12-18 定：管理页与浏览同款，不要下拉菜单）
+// 题库浏览与题目管理共用的顶部筛选面板（owner 2026-12-18 定：管理页与浏览同款，不要下拉菜单）
 // 第一行科目 chips、第二行年级 chips、第三行题型/难度/知识点/标签下拉+搜索+重置。
 import type { ReactNode } from "react";
 import type { CatalogNode } from "../types";
@@ -40,6 +40,7 @@ export interface FilterPanelProps {
   diff: string; onDiff: (v: string) => void;
   kp: string; onKp: (v: string) => void; knowledge: { id: number; name: string }[];
   tag: string; onTag: (v: string) => void; tags: string[];
+  section?: string; onSection?: (v: string) => void; sections?: { id: number; name: string }[];
   q: string; onQ: (v: string) => void;
   onSearch: () => void;
   onReset: () => void;
@@ -78,6 +79,14 @@ export default function FilterPanel(p: FilterPanelProps) {
         })}
         {p.gradeRowExtra}
       </div>
+      {p.sections && p.onSection && (
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+        <span className="w-10 shrink-0 text-[13px] text-muted">板块</span>
+        <Chip label="全部" active={!p.section} onClick={() => p.onSection?.("")} />
+        {p.sections.map((s) => (
+          <Chip key={s.id} label={s.name} active={p.section === String(s.id)} onClick={() => p.onSection?.(String(s.id))} />
+        ))}
+      </div>)}
       <div className="flex flex-wrap items-center gap-1.5 border-t border-line/70 pt-2">
         <label className="flex items-center gap-1.5 text-[13px] text-muted">题型
           <Select value={p.qtype} onChange={(e) => p.onQtype(e.target.value)} aria-label="题型筛选">
