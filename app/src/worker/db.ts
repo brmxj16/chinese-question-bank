@@ -44,8 +44,11 @@ export async function questionsWithOptions(db: D1Database, rows: any[], options:
   // 图片附件（题目/材料）：卡片与试卷预览直接渲染 /api/attachments/:id
   let attRows: any[] = [];
   try {
-    attRows = (await db.prepare(
-      "SELECT id,owner_type,owner_id,file_name,mime_type,sort_order FROM attachments ORDER BY sort_order,id").all()).results as any[];
+    const qAtt = await queryIn(db,
+      "SELECT id,owner_type,owner_id,file_name,mime_type,sort_order FROM attachments WHERE owner_type='question' AND owner_id IN ({ph}) ORDER BY sort_order,id", ids);
+    const mAtt = mats.length ? await queryIn(db,
+      "SELECT id,owner_type,owner_id,file_name,mime_type,sort_order FROM attachments WHERE owner_type='material' AND owner_id IN ({ph}) ORDER BY sort_order,id", mats) : [];
+    attRows = [...qAtt, ...mAtt];
   } catch { /* 无附件表兜底 */ }
   for (const m of Object.values(materials) as any[])
     m.attachments = attRows.filter((a) => a.owner_type === "material" && a.owner_id === m.id);

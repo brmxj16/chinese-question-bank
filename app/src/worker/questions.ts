@@ -5,54 +5,22 @@ import { hasGroups, loadGroups } from "./groups";
 
 type Ctx = Context<AppEnv>;
 
-/** GET /api/meta 筛选项与环境（含各节点/知识点/标签题量与总览统计，供管理后台只读展示） */
+/** GET /api/meta 筛选项与环境。计数全部单遍聚合+JS 汇总子树，避免每节点递归子查询
+ *  把 D1 免费额度（500 万行读/天）一次刷爆（2026-12-19 事故）；结果 isolate 内缓存 60 秒。 */
+let metaCache: { at: number; body: any } | null = null;
 export async function meta(c: Ctx) {
+  if (metaCache && Date.now() - metaCache.at < 60_000) return c.json(metaCache.body);
   const db = c.env.DB;
-  const sections = await db.prepare(
-    `SELECT s.id,s.code,s.name,s.sort_order,
-       (SELECT COUNT(*) FROM questions q WHERE q.section_id=s.id AND q.status='published' AND q.deleted_at IS NULL) AS question_count
-     FROM sections s WHERE s.status='active' ORDER BY s.sort_order`).all()
-    .catch(() => ({ results: [] as any[] }));
-  const [catalog, kp, qtypes, tags, stats] = await Promise.all([
-    db
-      .prepare(
-        `SELECT n.id,n.parent_id,n.node_type,n.name,n.sort_order,n.extra_json,
-           (SELECT COUNT(*) FROM questions q WHERE q.status='published' AND q.deleted_at IS NULL
-              AND (q.catalog_node_id IN (WITH RECURSIVE sub(id) AS (SELECT n.id UNION ALL SELECT c.id FROM catalog_nodes c JOIN sub ON c.parent_id=sub.id) SELECT id FROM sub)
-                OR EXISTS(SELECT 1 FROM question_catalogs qc WHERE qc.question_id=q.id AND qc.catalog_node_id IN
-                  (WITH RECURSIVE sub2(id) AS (SELECT n.id UNION ALL SELECT c.id FROM catalog_nodes c JOIN sub2 ON c.parent_id=sub2.id) SELECT id FROM sub2)))) AS question_count
-         FROM catalog_nodes n ORDER BY n.parent_id,n.sort_order,n.id`,
-      )
-      .all(),
-    db
-      .prepare(
-        `SELECT k.id,k.parent_id,k.domain_catalog_id,k.name,COALESCE(k.status,'published') AS status,
-           (SELECT COUNT(*) FROM question_knowledge qk JOIN questions q ON q.id=qk.question_id
-             WHERE qk.knowledge_id=k.id AND q.status='published' AND q.deleted_at IS NULL) AS question_count
-         FROM knowledge_points k ORDER BY k.domain_catalog_id,k.sort_order,k.id`,
-      )
-      .all()
-      .catch(async () =>
-        // 迁移 002 前的旧结构兜底（生产同步时先迁移再部署，正常不走这里）
-        db.prepare("SELECT id,parent_id,NULL AS domain_catalog_id,name,0 AS question_count FROM knowledge_points ORDER BY sort_order,id").all(),
-      ),
+  const [sections, catalog, kp, qtypes, tags, stats, qCat, qcCat, secCnt, kpCnt, tagCnt] = await Promise.all([
+    db.prepare("SELECT id,code,name,sort_order FROM sections WHERE status='active' ORDER BY sort_order").all()
+      .catch(() => ({ results: [] as any[] })),
+    db.prepare("SELECT id,parent_id,node_type,name,sort_order,extra_json FROM catalog_nodes ORDER BY parent_id,sort_order,id").all(),
+    db.prepare("SELECT id,parent_id,domain_catalog_id,name,COALESCE(status,'published') AS status FROM knowledge_points ORDER BY domain_catalog_id,sort_order,id").all()
+      .catch(() => db.prepare("SELECT id,parent_id,NULL AS domain_catalog_id,name,'published' AS status FROM knowledge_points ORDER BY sort_order,id").all()),
     db.prepare("SELECT DISTINCT qtype FROM questions WHERE deleted_at IS NULL ORDER BY qtype").all(),
-    db
-      .prepare(
-        `SELECT t.name,COALESCE(t.status,'published') AS status,
-           (SELECT COUNT(*) FROM question_tags qt JOIN questions q ON q.id=qt.question_id
-             WHERE qt.tag_id=t.id AND q.status='published' AND q.deleted_at IS NULL) AS question_count
-         FROM tags t ORDER BY t.name`,
-      )
-      .all()
-      .catch(() => db.prepare(
-        `SELECT t.name,'published' AS status,
-           (SELECT COUNT(*) FROM question_tags qt JOIN questions q ON q.id=qt.question_id
-             WHERE qt.tag_id=t.id AND q.status='published' AND q.deleted_at IS NULL) AS question_count
-         FROM tags t ORDER BY t.name`).all()),
-    db
-      .prepare(
-        `SELECT
+    db.prepare("SELECT id,name,COALESCE(status,'published') AS status FROM tags ORDER BY name").all()
+      .catch(() => db.prepare("SELECT id,name,'published' AS status FROM tags ORDER BY name").all()),
+    db.prepare(`SELECT
            (SELECT COUNT(*) FROM questions WHERE status='published' AND deleted_at IS NULL) AS questions,
            (SELECT COUNT(*) FROM papers) AS papers,
            (SELECT COUNT(*) FROM basket_items) AS basket,
@@ -60,43 +28,61 @@ export async function meta(c: Ctx) {
            (SELECT COUNT(*) FROM question_groups WHERE status='published' AND deleted_at IS NULL) AS groups,
            (SELECT COUNT(*) FROM question_group_items gi JOIN question_groups g ON g.id=gi.group_id
               JOIN questions q ON q.id=gi.question_id
-              WHERE g.status='published' AND g.deleted_at IS NULL AND q.status='published' AND q.deleted_at IS NULL) AS group_children`,
-      )
-      .first<any>()
-      .catch(() => db.prepare(`SELECT
-           (SELECT COUNT(*) FROM questions WHERE status='published' AND deleted_at IS NULL) AS questions,
-           (SELECT COUNT(*) FROM papers) AS papers,
-           (SELECT COUNT(*) FROM basket_items) AS basket,
-           (SELECT COUNT(*) FROM materials) AS materials, 0 AS groups, 0 AS group_children`).first<any>()),
+              WHERE g.status='published' AND g.deleted_at IS NULL AND q.status='published' AND q.deleted_at IS NULL) AS group_children`)
+      .first<any>().catch(() => null),
+    db.prepare("SELECT catalog_node_id AS node, COUNT(*) AS n FROM questions WHERE status='published' AND deleted_at IS NULL AND catalog_node_id IS NOT NULL GROUP BY catalog_node_id").all()
+      .catch(() => ({ results: [] as any[] })),
+    db.prepare(`SELECT qc.catalog_node_id AS node, COUNT(DISTINCT qc.question_id) AS n FROM question_catalogs qc
+      JOIN questions q ON q.id=qc.question_id WHERE q.status='published' AND q.deleted_at IS NULL GROUP BY qc.catalog_node_id`).all()
+      .catch(() => ({ results: [] as any[] })),
+    db.prepare("SELECT section_id AS k, COUNT(*) AS n FROM questions WHERE status='published' AND deleted_at IS NULL AND section_id IS NOT NULL GROUP BY section_id").all()
+      .catch(() => ({ results: [] as any[] })),
+    db.prepare(`SELECT qk.knowledge_id AS k, COUNT(*) AS n FROM question_knowledge qk JOIN questions q ON q.id=qk.question_id
+      WHERE q.status='published' AND q.deleted_at IS NULL GROUP BY qk.knowledge_id`).all()
+      .catch(() => ({ results: [] as any[] })),
+    db.prepare(`SELECT qt.tag_id AS k, COUNT(*) AS n FROM question_tags qt JOIN questions q ON q.id=qt.question_id
+      WHERE q.status='published' AND q.deleted_at IS NULL GROUP BY qt.tag_id`).all()
+      .catch(() => ({ results: [] as any[] })),
   ]);
-  // 域列表：册别节点 + 「学科 年级 册别」显示名（知识点按域划分，域间独立）
   const catalogRows = catalog.results as any[];
   const byId = new Map(catalogRows.map((n) => [n.id, n]));
+  // 子树题量：直挂计数沿父链上卷（近似去重口径与旧版一致到节点层级）
+  const direct = new Map<number, number>();
+  for (const r of [...(qCat.results as any[]), ...(qcCat.results as any[])])
+    direct.set(r.node, (direct.get(r.node) || 0) + r.n);
+  for (const n of catalogRows) {
+    let cur: any = n; const add = direct.get(n.id) || 0;
+    while (cur) { cur.question_count = (cur.question_count || 0) + add; cur = cur.parent_id != null ? byId.get(cur.parent_id) : undefined; }
+  }
+  const cnt = (rows: any[]) => new Map(rows.map((r) => [r.k, r.n]));
+  const secMap = cnt(secCnt.results as any[]), kpMap = cnt(kpCnt.results as any[]), tagMap = cnt(tagCnt.results as any[]);
   const labelOf = (id: number) => {
     const parts: string[] = [];
     let cur = byId.get(id);
     while (cur) { parts.unshift(cur.name); cur = cur.parent_id != null ? byId.get(cur.parent_id) : undefined; }
     return parts.join(" ");
   };
-  const domains = catalogRows
-    .filter((n) => n.node_type === "volume")
+  const domains = catalogRows.filter((n) => n.node_type === "volume")
     .map((n) => ({ id: n.id, label: labelOf(n.id), question_count: n.question_count ?? 0 }));
   const knowledge = (kp.results as any[]).map((k) => ({
-    ...k,
+    ...k, question_count: kpMap.get(k.id) || 0,
     domain_label: k.domain_catalog_id ? labelOf(k.domain_catalog_id) : "",
   }));
-  return c.json({
+  const tagRows = (tags.results as any[]).map((t) => ({ name: t.name, status: t.status, question_count: tagMap.get(t.id) || 0 }));
+  const body = {
     env: c.env.ENV_NAME || "prod",
-    catalog: catalog.results,
+    catalog: catalogRows,
     domains,
     knowledge,
-    sections: sections.results,
+    sections: (sections.results as any[]).map((x) => ({ ...x, question_count: secMap.get(x.id) || 0 })),
     qtypes: [...new Set([...(qtypes.results as any[]).map((r) => r.qtype), ...((stats?.groups || 0) > 0 ? ["composite"] : [])])],
-    tags: (tags.results as any[]).filter((r) => (r.status || 'published') !== 'draft').map((r) => r.name),
-    tag_counts: tags.results,
+    tags: tagRows.filter((r) => (r.status || "published") !== "draft").map((r) => r.name),
+    tag_counts: tagRows,
     stats: stats ? { ...stats, units: (stats.questions || 0) - (stats.group_children || 0) + (stats.groups || 0) }
       : { questions: 0, papers: 0, basket: 0, materials: 0, groups: 0, group_children: 0, units: 0 },
-  });
+  };
+  metaCache = { at: Date.now(), body };
+  return c.json(body);
 }
 
 /** GET /api/questions?catalog=&kp=&qtype=&diff=&tag=&q=
