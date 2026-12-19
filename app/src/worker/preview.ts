@@ -1,9 +1,9 @@
 import type { Context } from "hono";
-import type { Env } from "./types";
+import type { AppEnv, Env } from "./types";
 import { esc } from "./types";
 import { QTYPE_LABELS } from "../shared/qtype";
 
-type Ctx = Context<{ Bindings: Env }>;
+type Ctx = Context<AppEnv>;
 
 /** GET /preview/:id?version=student|teacher 试卷预览（可打印） */
 export async function previewPaper(c: Ctx) {

@@ -1,9 +1,9 @@
 import type { Context } from "hono";
-import type { Env } from "./types";
+import type { AppEnv, Env } from "./types";
 import { questionsWithOptions } from "./db";
 import { hasGroups, loadGroups } from "./groups";
 
-type Ctx = Context<{ Bindings: Env }>;
+type Ctx = Context<AppEnv>;
 
 /** GET /api/meta 筛选项与环境（含各节点/知识点/标签题量与总览统计，供管理后台只读展示） */
 export async function meta(c: Ctx) {

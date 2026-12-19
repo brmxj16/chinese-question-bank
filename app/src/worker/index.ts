@@ -1,7 +1,7 @@
 // 语文题库 Worker（Hono）：选题组卷 + 试卷预览 + 题目管理（手动纠错）。
-// 批量录题由 Muse 对话完成，网页不做自动录题。
+// 批量录题由 Muse 对话完成，网页不做自动录题；Muse 经 API Key 调 /api/*（见 apikeys.ts）。
 import { Hono } from "hono";
-import type { Env } from "./types";
+import type { AppEnv, Env } from "./types";
 import { handleLogin, handleLogout, isAuthed, requireAuth } from "./auth";
 import { meta, listQuestions, getQuestion, getAttachment } from "./questions";
 import { getBasket, setBasket } from "./basket";
@@ -11,10 +11,11 @@ import { previewPaper } from "./preview";
 import { createBackup, backupStatus } from "./backup";
 import { createKnowledge, createTag } from "./vocab";
 import { createGroup, updateGroup, deleteGroup, removeGroupItem } from "./groups";
+import { apiDocs, createApiKey, listApiKeys, revokeApiKey, whoami } from "./apikeys";
 import { SPA_HTML } from "./spa-html";
 import { scheduledCleanup } from "./cleanup";
 
-const app = new Hono<{ Bindings: Env }>();
+const app = new Hono<AppEnv>();
 
 app.onError((err, c) => c.json({ error: String((err as Error).message || err) }, 500));
 
@@ -27,6 +28,11 @@ app.get("/logout", handleLogout);
 app.use("/api/*", requireAuth);
 app.use("/preview/*", requireAuth);
 
+app.get("/api/whoami", whoami);
+app.get("/api/docs", apiDocs);
+app.get("/api/api-keys", listApiKeys);
+app.post("/api/api-keys", createApiKey);
+app.post("/api/api-keys/:id/revoke", revokeApiKey);
 app.get("/api/meta", meta);
 app.get("/api/questions", listQuestions);
 app.post("/api/questions", createQuestion);

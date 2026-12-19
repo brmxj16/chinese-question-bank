@@ -96,3 +96,17 @@ export const restoreGroup = (id: number) =>
 
 export const batchPublish = (questionIds: number[], groupIds: number[]) =>
   api<BatchPublishResult>("/api/questions/batch-publish", json("POST", { question_ids: questionIds, group_ids: groupIds }));
+
+// API Key 管理（只允许网页登录；明文只在创建响应出现一次）
+export interface ApiKeyInfo {
+  id: number; name: string; key_prefix: string; scopes: string[];
+  status: "active" | "revoked" | "expired"; expires_at: string | null;
+  last_used_at: string | null; created_at: string; revoked_at: string | null;
+}
+export const fetchApiKeys = () =>
+  api<{ keys: ApiKeyInfo[]; scopes: string[]; scope_labels: Record<string, string> }>("/api/api-keys");
+export const createApiKey = (name: string, scopes: string[], expiresDays: number | null) =>
+  api<{ ok: boolean; api_key: string; warning: string; key: ApiKeyInfo }>(
+    "/api/api-keys", json("POST", { name, scopes, expires_days: expiresDays }));
+export const revokeApiKey = (id: number) =>
+  api<{ ok: boolean; status: string }>(`/api/api-keys/${id}/revoke`, { method: "POST" });

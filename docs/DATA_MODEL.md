@@ -152,3 +152,12 @@ id, question_id, paper_id, used_at, class_name, note
    回收站可恢复回删除前原状态；Worker cron 每月 1 日清理 deleted_at 超 7 天的数据
    （硬删题目/组及关联行，audit 保留，paper_items 快照保留仅断链）。
 3. 备份快照 schema_version 升为 4。
+
+## API Key（迁移 0005）
+
+`api_keys(id, name, key_prefix, key_hash, scopes, status, expires_at,
+last_used_at, created_at, revoked_at, created_by)`：明文 key 只在创建时返回
+一次，库里只存 SHA-256 哈希与前缀；scopes 分 `read` / `papers:write` /
+`questions:write` / `backup`；key 管理接口只允许网页登录。备份快照
+schema_version 5 且不导出 api_keys（哈希也不进快照），恢复后需在网页重建 key。
+回滚：删 `api_keys` 表即可，全部 key 立即失效，业务数据不受影响。

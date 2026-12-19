@@ -197,6 +197,29 @@ description: 私有语文题库的录题系统协议与组卷规范。首次部�
 - 目录大改先开发库+快照+audit，生产只读审计备幂等补丁，用户确认开发站后再同步生产；
   单次 execute 全量重建易超时，脚本分阶段幂等续跑（快照已存在不覆盖）。
 
+## API 接口（api_key）
+
+- 题库给 Muse / 外部工具留了正式接口：网页「API 接口」页创建 api_key，
+  请求头带 `Authorization: Bearer <key>`（或 `X-API-Key`）即可调 `/api/*`
+  选题、出卷、录题，不用网页 cookie，也不必直连 D1 绕过业务逻辑
+  （插题冻结快照、去重、总分、审计都走后端原逻辑）。
+- **权限分 scopes**：`read`（查题/查卷，含答案）/`papers:write`（选题篮/建卷/插题）/
+  `questions:write`（录题改题/发布/回收站恢复/词表）/`backup`（快照）。
+  给 Muse 的 key 默认前三项，backup 单独勾。key 管理接口只允许网页登录，
+  api_key 不能增发/吊销 key。明文只在创建时显示一次，库里只存 SHA-256 哈希；
+  可设有效期、随时吊销，`last_used_at` 可查。开发/生产 key 各自独立，只在本环境有效。
+- **key 交接**：老师在网页生成 key 后，Muse 通过安全录入（Secure Vault 自定义连接器）
+  接收并保存，**明文不进聊天、不进文件、不进日志**；接入先调 `GET /api/whoami`
+  验身份与权限，端点清单看 `GET /api/docs`。接口操作的 audit/created_by 记
+  `api:<key名>`，与网页操作（owner）可区分追溯。
+- 选题出卷流程：`GET /api/meta` 看域与词表 → `GET /api/questions?...` 筛题 →
+  `POST /api/papers` 建卷 → `POST /api/papers/:id/items` 插题 →
+  `GET /api/papers/:id` / `GET /preview/:id?version=student|teacher` 取卷预览。
+  录题仍守本协议（判域、读词表、清单确认、draft 先行），只是写入通道从直连 D1
+  换成接口；批量不规则材料仍由 Muse 对话拆题，网页不做自动录题（分工不变）。
+- 备份快照不导出 api_keys（哈希也不进快照，schema_version 5），恢复后旧 key
+  失效需在网页重建。key 泄露立即请老师在网页吊销。
+
 ## 组卷与导出
 
 - 按范围、知识点（注意域）、题型、难度配比、用时/总分筛选；组卷前核总分；

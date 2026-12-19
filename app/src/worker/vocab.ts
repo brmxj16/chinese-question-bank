@@ -4,10 +4,10 @@
 // 标签保持全局词表：标签多为跨册复用的标记（如「易错」「期末重点」），分域反而碎片化；
 // 但同样受控——同名复用、近似词提示，避免无限扩张。
 import type { Context } from "hono";
-import type { Env } from "./types";
-import { now } from "./types";
+import type { AppEnv, Env } from "./types";
+import { actorOf, now } from "./types";
 
-type Ctx = Context<{ Bindings: Env }>;
+type Ctx = Context<AppEnv>;
 
 /**
  * 发布题目时同步发布关联的待发布知识点/标签（2026-12-18 定）：
@@ -144,13 +144,13 @@ export async function createKnowledge(c: Ctx) {
   const row = await db
     .prepare(
       `INSERT INTO knowledge_points(parent_id,domain_catalog_id,name,description,sort_order,status,created_at,updated_at,created_by)
-       VALUES(?,?,?,?,0,'draft',?,?,'owner') RETURNING id`,
+       VALUES(?,?,?,?,0,'draft',?,?,?) RETURNING id`,
     )
-    .bind(parentId, domainId, name, String(body.description ?? ""), now(), now())
+    .bind(parentId, domainId, name, String(body.description ?? ""), now(), now(), actorOf(c.get("auth")))
     .first<any>();
   await db
-    .prepare("INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('knowledge_point',?,'create',?,'owner',?)")
-    .bind(row.id, JSON.stringify({ name, domain_catalog_id: domainId }), now())
+    .prepare("INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('knowledge_point',?,'create',?,?,?)")
+    .bind(row.id, JSON.stringify({ name, domain_catalog_id: domainId }), actorOf(c.get("auth")), now())
     .run()
     .catch(() => {});
   return c.json({ knowledge: { id: row.id, name, domain_catalog_id: domainId, parent_id: parentId, status: 'draft' } }, 201);

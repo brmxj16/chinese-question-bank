@@ -1,8 +1,9 @@
 // 密码登录：只输密码。密码存 Worker secret LOGIN_PASSWORD（控制台 Secret 类型设置）。
 // 校验：SHA-256 后常量时间比较；会话：HMAC 签名 cookie（HttpOnly/Secure/SameSite=Lax，30 天）。
 import type { Context, Next } from "hono";
-import type { Env } from "./types";
+import type { AppEnv, Env } from "./types";
 import { esc } from "./types";
+import { apiKeyFromRequest, requiredScope, SCOPE_LABELS, verifyApiKey } from "./apikeys";
 
 const SESSION_COOKIE = "qb_session";
 const SESSION_DAYS = 30;
@@ -41,10 +42,33 @@ export async function isAuthed(env: Env, req: Request): Promise<boolean> {
   return ctEqual(sig, await sign(env, exp));
 }
 
-/** 保护 /api/* 与 /preview/*：未登录 API 返回 401，页面跳登录页。 */
-export async function requireAuth(c: Context<{ Bindings: Env }>, next: Next) {
-  if (await isAuthed(c.env, c.req.raw)) return next();
-  if (new URL(c.req.url).pathname.startsWith("/api/")) return c.json({ error: "未登录" }, 401);
+/**
+ * 保护 /api/* 与 /preview/*：网页登录 cookie 或 API Key 二选一。
+ * - cookie：全权限（含 key 管理）；
+ * - api_key（Authorization: Bearer / X-API-Key）：按 scopes 分权，
+ *   key 管理接口（/api/api-keys）一律拒绝，防盗用扩权；
+ * - 都没有：API 返回 401，页面跳登录页。
+ */
+export async function requireAuth(c: Context<AppEnv>, next: Next) {
+  const pathname = new URL(c.req.url).pathname;
+  if (await isAuthed(c.env, c.req.raw)) {
+    c.set("auth", { type: "cookie" });
+    return next();
+  }
+  const plain = apiKeyFromRequest(c.req.raw);
+  if (plain) {
+    const auth = await verifyApiKey(c.env, plain);
+    if (!auth || auth.type !== "api_key")
+      return c.json({ error: "api_key 无效、已吊销或已过期" }, 401);
+    const need = requiredScope(c.req.method, pathname);
+    if (need === null)
+      return c.json({ error: "API Key 管理只允许网页登录后操作" }, 403);
+    if (!auth.scopes.includes(need))
+      return c.json({ error: `该 api_key 没有「${SCOPE_LABELS[need] || need}」权限`, required_scope: need, scopes: auth.scopes }, 403);
+    c.set("auth", auth);
+    return next();
+  }
+  if (pathname.startsWith("/api/")) return c.json({ error: "未登录（网页登录或带 api_key）" }, 401);
   return c.redirect("/login", 302);
 }
 
@@ -73,7 +97,7 @@ ${
   );
 }
 
-export async function handleLogin(c: Context<{ Bindings: Env }>) {
+export async function handleLogin(c: Context<AppEnv>) {
   const hash = await passwordHash(c.env);
   if (c.req.method === "GET") return loginPage("", !!hash);
   if (!hash) return loginPage("尚未配置登录密码（secret LOGIN_PASSWORD 未设置）。", false);

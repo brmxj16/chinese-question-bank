@@ -1,10 +1,10 @@
 import type { Context } from "hono";
-import type { Env } from "./types";
-import { DIFF, esc, now } from "./types";
+import type { AppEnv, Env } from "./types";
+import { actorOf, DIFF, esc, now } from "./types";
 import { questionsWithOptions } from "./db";
 import { normalizeTerm, publishVocabForQuestions, similarTerms } from "./vocab";
 
-type Ctx = Context<{ Bindings: Env }>;
+type Ctx = Context<AppEnv>;
 const STATUSES = ["draft", "published", "retired"];
 
 export async function hasGroups(db: D1Database) {
@@ -101,9 +101,9 @@ export function groupSnapshot(g: any, score?: number) {
   };
 }
 
-async function auditGroup(db: D1Database, id: number, action: string, detail: any) {
-  await db.prepare("INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('question_group',?,?,?,'owner',?)")
-    .bind(id, action, JSON.stringify(detail), now()).run().catch(() => {});
+async function auditGroup(db: D1Database, id: number, action: string, detail: any, actor = "owner") {
+  await db.prepare("INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('question_group',?,?,?,?,?)")
+    .bind(id, action, JSON.stringify(detail), actor, now()).run().catch(() => {});
 }
 
 async function syncGroupTags(db: D1Database, gid: number, names: string[]) {
@@ -185,7 +185,7 @@ export async function createGroup(c: Ctx) {
   ).bind(code, input.title, input.stem_text ? `<p>${esc(input.stem_text)}</p>` : "", input.stem_text,
     input.material_id, input.catalog_node_id, input.status, 1, "手动组装", input.source_ref,
     input.difficulty_override != null ? JSON.stringify({ difficulty_override: input.difficulty_override }) : null,
-    "owner", ts, ts).first<any>();
+    actorOf(c.get("auth")), ts, ts).first<any>();
   await syncChildren(db, row.id, input.child_ids);
   const warnings = await syncGroupTags(db, row.id, input.tags);
   if (input.status === "published") {
@@ -193,7 +193,7 @@ export async function createGroup(c: Ctx) {
     const pubKids = ((await db.prepare(`SELECT id FROM questions WHERE id IN (${input.child_ids.map(() => "?").join(",")}) AND status='published' AND deleted_at IS NULL`).bind(...input.child_ids).all()).results as any[]).map((r) => r.id);
     await publishVocabForQuestions(db, pubKids, [row.id]);
   }
-  await auditGroup(db, row.id, "create", { code, child_ids: input.child_ids });
+  await auditGroup(db, row.id, "create", { code, child_ids: input.child_ids }, actorOf(c.get("auth")));
   const [group] = await loadGroups(db, { ids: [row.id], manage: true });
   return c.json({ group, warnings }, 201);
 }
@@ -238,8 +238,8 @@ export async function updateGroup(c: Ctx) {
       await db.batch([
         db.prepare(`UPDATE questions SET status=?,version=version+1,updated_at=? WHERE id IN (${ph})`).bind(input.status, ts, ...cascaded),
         ...kids.map((k) => db.prepare(
-          "INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('question',?,'status_cascade_from_group',?,'owner',?)",
-        ).bind(k.id, JSON.stringify({ code: k.code, group_code: old.code, from: k.status, to: input.status }), ts)),
+          "INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('question',?,'status_cascade_from_group',?,?,?)",
+        ).bind(k.id, JSON.stringify({ code: k.code, group_code: old.code, from: k.status, to: input.status }), actorOf(c.get("auth")), ts)),
       ]);
     }
   }
@@ -248,7 +248,7 @@ export async function updateGroup(c: Ctx) {
     const kidIds = ((await db.prepare("SELECT q.id FROM question_group_items i JOIN questions q ON q.id=i.question_id WHERE i.group_id=? AND q.status='published' AND q.deleted_at IS NULL").bind(id).all()).results as any[]).map((r) => r.id);
     await publishVocabForQuestions(db, kidIds, [id]);
   }
-  await auditGroup(db, id, "update", { code: old.code, child_ids: body.child_ids ?? undefined, status_from: old.status, status_to: input.status, cascaded_child_ids: cascaded });
+  await auditGroup(db, id, "update", { code: old.code, child_ids: body.child_ids ?? undefined, status_from: old.status, status_to: input.status, cascaded_child_ids: cascaded }, actorOf(c.get("auth")));
   const [group] = await loadGroups(db, { ids: [id], manage: true });
   return c.json({ group, warnings });
 }
@@ -273,7 +273,7 @@ export async function deleteGroup(c: Ctx) {
     stmts.push(db.prepare(`DELETE FROM basket_items WHERE question_id IN (${ph})`).bind(...childIds));
   }
   await db.batch(stmts);
-  await auditGroup(db, id, "delete", { code: group.code, child_ids: childIds });
+  await auditGroup(db, id, "delete", { code: group.code, child_ids: childIds }, actorOf(c.get("auth")));
   return c.json({ ok: true, code: group.code, child_ids: childIds });
 }
 
@@ -288,7 +288,7 @@ export async function removeGroupItem(c: Ctx) {
   const rest = (await db.prepare("SELECT question_id FROM question_group_items WHERE group_id=? ORDER BY sort_order").bind(id).all()).results as any[];
   if (rest.length) await db.batch(rest.map((x, i) =>
     db.prepare("UPDATE question_group_items SET sort_order=?,sub_label=? WHERE group_id=? AND question_id=?").bind(i, `（${i + 1}）`, id, x.question_id)));
-  await auditGroup(db, id, "remove_item", { question_id: qid });
+  await auditGroup(db, id, "remove_item", { question_id: qid }, actorOf(c.get("auth")));
   const [group] = await loadGroups(db, { ids: [id], manage: true });
   return c.json({ ok: true, group });
 }

@@ -1,9 +1,9 @@
 import type { Context } from "hono";
-import type { Env } from "./types";
+import type { AppEnv, Env } from "./types";
 import { now } from "./types";
 import { hasGroups, loadGroups } from "./groups";
 
-type Ctx = Context<{ Bindings: Env }>;
+type Ctx = Context<AppEnv>;
 
 /** GET /api/basket：条目区分 single/group，同一小题不会重复出现。 */
 export async function getBasket(c: Ctx) {

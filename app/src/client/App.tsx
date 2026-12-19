@@ -9,16 +9,17 @@ import QuestionCard, { CompositeCard } from "./components/QuestionCard";
 import BasketPanel from "./components/BasketPanel";
 import PapersPanel from "./components/PapersPanel";
 import QuestionManage from "./components/QuestionManage";
+import ApiKeysPanel from "./components/ApiKeysPanel";
 import FilterPanel from "./components/FilterPanel";
 import Pagination, { paginate, usePagination } from "./components/Pagination";
 import { Button, Card, IconButton, IconLink, Input, Select, Tag } from "./components/ui";
 import { Icon } from "./components/icons";
 import { qtypeLabel } from "../shared/qtype";
 
-type View = "home" | "browse" | "papers" | "catalog" | "tags" | "books" | "backup" | "manage";
+type View = "home" | "browse" | "papers" | "catalog" | "tags" | "books" | "backup" | "manage" | "apikeys";
 const VIEW_LABEL: Record<View, string> = {
   home: "首页", browse: "题库浏览", papers: "我的试卷", catalog: "目录管理",
-  tags: "标签管理", books: "教材册管理", backup: "数据备份", manage: "题目管理",
+  tags: "标签管理", books: "教材册管理", backup: "数据备份", manage: "题目管理", apikeys: "API 接口",
 };
 const BANK_MENU: View[] = ["browse", "manage", "books", "catalog", "tags", "papers"];
 
@@ -284,6 +285,7 @@ export default function App() {
               )}
             </div>
             {navBtn("数据备份", "backup")}
+            {navBtn("API 接口", "apikeys")}
           </nav>
           <span className="flex-1" />
           <div className="relative hidden md:block">
@@ -349,6 +351,7 @@ export default function App() {
                 <Button variant="ghost" onClick={() => go("catalog")}>目录管理</Button>
                 <Button variant="ghost" onClick={() => go("manage")}>题目管理</Button>
                 <Button variant="ghost" onClick={() => go("backup")}>数据备份</Button>
+                <Button variant="ghost" onClick={() => go("apikeys")}>API 接口</Button>
               </div>
               <p className="mt-2.5 text-[13px] leading-6 text-muted">
                 流程：先在「我的试卷」新增试卷，再到题库浏览勾选题目批量插入；
@@ -596,6 +599,10 @@ export default function App() {
               </div>
             </Card>
           </div>
+        )}
+
+        {view === "apikeys" && (
+          <ApiKeysPanel onError={setError} onNotice={setNotice} />
         )}
 
         {view === "backup" && (

@@ -1,16 +1,16 @@
 import type { Context } from "hono";
-import type { Env } from "./types";
-import { now } from "./types";
+import type { AppEnv, Env } from "./types";
+import { actorOf, now } from "./types";
 import { questionsWithOptions } from "./db";
 import { groupSnapshot, hasGroups, loadGroups } from "./groups";
 import { qtypeLabel } from "../shared/qtype";
 
-type Ctx = Context<{ Bindings: Env }>;
+type Ctx = Context<AppEnv>;
 
-async function auditPaper(db: D1Database, paperId: number, action: string, detail: any) {
+async function auditPaper(db: D1Database, paperId: number, action: string, detail: any, actor = "owner") {
   await db
-    .prepare("INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('paper',?,?,?,'owner',?)")
-    .bind(paperId, action, JSON.stringify(detail), now())
+    .prepare("INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('paper',?,?,?,?,?)")
+    .bind(paperId, action, JSON.stringify(detail), actor, now())
     .run()
     .catch(() => {});
 }
@@ -124,7 +124,7 @@ export async function savePaper(c: Ctx) {
   if (items.length) inserted = await insertItems(c.env.DB, pid, items);
   if (seqRow) await c.env.DB.prepare("UPDATE code_sequences SET next_value=next_value+1 WHERE prefix='SJ-'").run();
   const totals = await recalcPaperTotal(c.env.DB, pid);
-  await auditPaper(c.env.DB, pid, "create", { code, title: body.title || "未命名试卷", items: inserted.added, skipped: inserted.skipped });
+  await auditPaper(c.env.DB, pid, "create", { code, title: body.title || "未命名试卷", items: inserted.added, skipped: inserted.skipped }, actorOf(c.get("auth")));
   return c.json({ id: pid, code, total_score: totals.total_score, status, item_count: totals.item_count, added: inserted.added, skipped: inserted.skipped });
 }
 
@@ -184,7 +184,7 @@ export async function updatePaper(c: Ctx) {
       id,
     )
     .run();
-  await auditPaper(c.env.DB, id, "update", { title, status });
+  await auditPaper(c.env.DB, id, "update", { title, status }, actorOf(c.get("auth")));
   const updated = await c.env.DB.prepare("SELECT * FROM papers WHERE id=?").bind(id).first<any>();
   return c.json({ paper: updated });
 }
@@ -203,7 +203,7 @@ export async function addPaperItems(c: Ctx) {
 
   const inserted = await insertItems(db, id, items);
   const totals = await recalcPaperTotal(db, id);
-  await auditPaper(db, id, "add_items", inserted);
+  await auditPaper(db, id, "add_items", inserted, actorOf(c.get("auth")));
   return c.json({ ok: true, ...inserted, ...totals });
 }
 
@@ -216,6 +216,6 @@ export async function removePaperItem(c: Ctx) {
   if (!item) return c.json({ error: "试卷内题目不存在" }, 404);
   await db.prepare("DELETE FROM paper_items WHERE id=? AND paper_id=?").bind(itemId, id).run();
   const totals = await recalcPaperTotal(db, id);
-  await auditPaper(db, id, "remove_item", { question_code: item.question_code });
+  await auditPaper(db, id, "remove_item", { question_code: item.question_code }, actorOf(c.get("auth")));
   return c.json({ ok: true, ...totals });
 }

@@ -35,6 +35,10 @@ const PATHS: Record<string, ReactNode> = {
   teacher: (<><rect x="3" y="4" width="18" height="12" rx="1.5" /><path d="M12 16v3m-4 2 4-2 4 2" /><path d="M7.5 12.5 10.5 8l2 2.5 3.5-3" /></>),
   file: (<><path d="M6 2.5h8L19.5 8v13.5h-13.5v-19Z" /><path d="M13.5 2.5v6h6" /></>),
   loader: <path d="M12 3a9 9 0 1 0 9 9" />,
+  key: (<><circle cx="8" cy="15.5" r="4.5" /><path d="m11.2 12.3 8.3-8.3M16.5 7l3 3M13.8 9.7l2.2 2.2" /></>),
+  copy: (<><rect x="9" y="9" width="11" height="11" rx="1.5" /><path d="M5.5 15H5a1.5 1.5 0 0 1-1.5-1.5v-8A1.5 1.5 0 0 1 5 4h8A1.5 1.5 0 0 1 14.5 5.5V6" /></>),
+  ban: (<><circle cx="12" cy="12" r="8.5" /><path d="m6 6 12 12" /></>),
+  code: (<><path d="m8 7-5 5 5 5M16 7l5 5-5 5" /></>),
 };
 
 export type IconName = keyof typeof PATHS;

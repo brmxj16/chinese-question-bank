@@ -1,8 +1,8 @@
 import type { Context } from "hono";
-import type { Env } from "./types";
+import type { AppEnv, Env } from "./types";
 import { now } from "./types";
 
-type Ctx = Context<{ Bindings: Env }>;
+type Ctx = Context<AppEnv>;
 
 const TABLES = [
   "catalog_nodes",
@@ -34,7 +34,8 @@ const TABLES = [
 
 /** POST /api/backup 全量快照写 R2 backups/question-bank-YYYY-MM-DD.json */
 export async function createBackup(c: Ctx) {
-  const snapshot: Record<string, any> = { schema_version: 4, exported_at: now(), env: c.env.ENV_NAME || "prod" };
+  // schema_version 5：新增 api_keys 表，但快照不导出 key（哈希也不进快照，防泄露；恢复后需重建 key）
+  const snapshot: Record<string, any> = { schema_version: 5, exported_at: now(), env: c.env.ENV_NAME || "prod", api_keys_excluded: true };
   for (const t of TABLES) {
     try {
       snapshot[t] = (await c.env.DB.prepare(`SELECT * FROM ${t}`).all()).results;
@@ -55,7 +56,7 @@ export async function createBackup(c: Ctx) {
     .bind(snapshot.exported_at)
     .run()
     .catch(() => {});
-  return c.json({ ok: true, key, schema_version: 4, questions: snapshot.questions.length, groups: snapshot.question_groups.length, papers: snapshot.papers.length });
+  return c.json({ ok: true, key, schema_version: 5, questions: snapshot.questions.length, groups: snapshot.question_groups.length, papers: snapshot.papers.length });
 }
 
 /** GET /api/backup 最近备份状态 */

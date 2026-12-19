@@ -1,12 +1,12 @@
 // 题目管理（手动纠错入口）：增删改查。批量录题仍由 Muse 对话完成。
 // 删除为软删除（deleted_at），编号永不复用；已入试卷的题目靠 paper_items 快照不受影响。
 import type { Context } from "hono";
-import type { Env } from "./types";
-import { esc, now } from "./types";
+import type { AppEnv, Env } from "./types";
+import { actorOf, esc, now } from "./types";
 import { questionsWithOptions } from "./db";
 import { domainLabel, domainOfCatalog, normalizeTerm, publishVocabForQuestions, similarTerms } from "./vocab";
 
-type Ctx = Context<{ Bindings: Env }>;
+type Ctx = Context<AppEnv>;
 
 const STATUSES = ["draft", "published", "retired"];
 
@@ -15,10 +15,10 @@ async function tableColumns(db: D1Database, table: string): Promise<Set<string>>
   return new Set(rows.map((r) => r.name));
 }
 
-async function audit(db: D1Database, entityId: number, action: string, detail: any) {
+async function audit(db: D1Database, entityId: number, action: string, detail: any, actor = "owner") {
   await db
-    .prepare("INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('question',?,?,?,'owner',?)")
-    .bind(entityId, action, JSON.stringify(detail), now())
+    .prepare("INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('question',?,?,?,?,?)")
+    .bind(entityId, action, JSON.stringify(detail), actor, now())
     .run()
     .catch(() => {});
 }
@@ -208,7 +208,7 @@ export async function createQuestion(c: Ctx) {
     version: 1,
     source_type: "手动录入",
     source_ref: input.source_ref,
-    created_by: "owner",
+    created_by: actorOf(c.get("auth")),
     created_at: ts,
     updated_at: ts,
   };
@@ -220,7 +220,7 @@ export async function createQuestion(c: Ctx) {
     .first<any>();
   const warnings = await syncRelations(db, row.id, input);
   if (input.status === "published") await publishVocabForQuestions(db, [row.id]);
-  await audit(db, row.id, "create", { code });
+  await audit(db, row.id, "create", { code }, actorOf(c.get("auth")));
   return c.json({ question: await fullQuestion(db, row.id), warnings }, 201);
 }
 
@@ -242,7 +242,7 @@ export async function updateQuestion(c: Ctx) {
   // 修订留痕：先存旧版快照（表不存在时跳过，不阻断编辑）
   await db
     .prepare("INSERT INTO question_revisions(question_id,version,snapshot_json,changed_by,change_note,created_at) VALUES(?,?,?,?,?,?)")
-    .bind(id, old.version || 1, JSON.stringify(old), "owner", "题目管理手动编辑", now())
+    .bind(id, old.version || 1, JSON.stringify(old), actorOf(c.get("auth")), "题目管理手动编辑", now())
     .run()
     .catch(() => {});
   const cols = await tableColumns(db, "questions");
@@ -271,7 +271,7 @@ export async function updateQuestion(c: Ctx) {
     .run();
   const warnings = await syncRelations(db, id, input);
   if (input.status === "published") await publishVocabForQuestions(db, [id]);
-  await audit(db, id, "update", { code: old.code, version: values.version });
+  await audit(db, id, "update", { code: old.code, version: values.version }, actorOf(c.get("auth")));
   return c.json({ question: await fullQuestion(db, id), warnings });
 }
 
@@ -296,7 +296,7 @@ export async function deleteQuestion(c: Ctx) {
     if (rest.length) await db.batch(rest.map((x, i) =>
       db.prepare("UPDATE question_group_items SET sort_order=?,sub_label=? WHERE group_id=? AND question_id=?").bind(i, `（${i + 1}）`, membership.group_id, x.question_id))).catch(() => {});
   }
-  await audit(db, id, "delete", { code: row.code });
+  await audit(db, id, "delete", { code: row.code }, actorOf(c.get("auth")));
   return c.json({ ok: true, code: row.code });
 }
 
@@ -378,8 +378,8 @@ export async function batchPublish(c: Ctx) {
     ).bind(ts, ...ids));
     for (const [id, v] of toPublish) {
       stmts.push(db.prepare(
-        "INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('question',?,'batch_publish',?,'owner',?)",
-      ).bind(id, JSON.stringify({ code: v.code, from: v.from, to: "published", direct: v.direct, via_groups: v.via }), ts));
+        "INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('question',?,'batch_publish',?,?,?)",
+      ).bind(id, JSON.stringify({ code: v.code, from: v.from, to: "published", direct: v.direct, via_groups: v.via }), actorOf(c.get("auth")), ts));
     }
   }
   if (groupsToPublish.length) {
@@ -392,8 +392,8 @@ export async function batchPublish(c: Ctx) {
     const changedKids = groupChildren.filter((q) => q.group_id === g.id && toPublish.has(q.id)).map((q) => q.id);
     if (g.status === "published" && !changedKids.length) continue; // 整组已发布且子题全发布：纯跳过，不写 audit
     stmts.push(db.prepare(
-      "INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('question_group',?,'batch_publish',?,'owner',?)",
-    ).bind(g.id, JSON.stringify({ code: g.code, from: g.status, to: "published", cascaded_child_ids: changedKids }), ts));
+      "INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('question_group',?,'batch_publish',?,?,?)",
+    ).bind(g.id, JSON.stringify({ code: g.code, from: g.status, to: "published", cascaded_child_ids: changedKids }), actorOf(c.get("auth")), ts));
   }
   if (stmts.length) await db.batch(stmts);
   // 发布同步关联待发布知识点/标签（2026-12-18 定）
@@ -517,7 +517,7 @@ export async function restoreQuestion(c: Ctx) {
     await db.prepare("DELETE FROM question_group_items WHERE question_id=?").bind(id).run().catch(() => {});
   }
   await db.prepare("UPDATE questions SET deleted_at=NULL,updated_at=? WHERE id=? AND deleted_at IS NOT NULL").bind(now(), id).run();
-  await audit(db, id, "restore", { code: row.code, status: row.status, deleted_at: row.deleted_at });
+  await audit(db, id, "restore", { code: row.code, status: row.status, deleted_at: row.deleted_at }, actorOf(c.get("auth")));
   return c.json({ ok: true, code: row.code, status: row.status });
 }
 
@@ -540,8 +540,8 @@ export async function restoreGroup(c: Ctx) {
     stmts.push(db.prepare(`UPDATE questions SET deleted_at=NULL,updated_at=? WHERE id IN (${ph}) AND deleted_at IS NOT NULL`).bind(ts, ...kids.map((k) => k.id)));
   }
   await db.batch(stmts);
-  await db.prepare("INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('question_group',?,'restore',?,'owner',?)")
-    .bind(id, JSON.stringify({ code: group.code, status: group.status, child_ids: kids.map((k) => k.id), deleted_at: group.deleted_at }), ts)
+  await db.prepare("INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('question_group',?,'restore',?,?,?)")
+    .bind(id, JSON.stringify({ code: group.code, status: group.status, child_ids: kids.map((k) => k.id), deleted_at: group.deleted_at }), actorOf(c.get("auth")), ts)
     .run().catch(() => {});
   return c.json({ ok: true, code: group.code, status: group.status, restored_children: kids.length });
 }
