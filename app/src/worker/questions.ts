@@ -165,12 +165,15 @@ export async function listQuestions(c: Ctx) {
   if (kw) {
     const like = "%" + kw + "%";
     sql += ` AND (q.stem_text LIKE ? OR q.code LIKE ? OR q.answer_text LIKE ? OR q.explanation LIKE ?
+      OR EXISTS(SELECT 1 FROM question_knowledge qk JOIN knowledge_points kp ON kp.id=qk.knowledge_id WHERE qk.question_id=q.id AND kp.name LIKE ?)
+      OR EXISTS(SELECT 1 FROM question_tags qt JOIN tags t ON t.id=qt.tag_id WHERE qt.question_id=q.id AND t.name LIKE ?)
+      OR EXISTS(SELECT 1 FROM sections sec WHERE sec.id=q.section_id AND sec.name LIKE ?)
       OR EXISTS(SELECT 1 FROM materials m WHERE m.id=q.material_id AND (m.title LIKE ? OR m.body_text LIKE ?))
       ${grouped ? `OR EXISTS(SELECT 1 FROM question_group_items gi JOIN question_groups g ON g.id=gi.group_id
         LEFT JOIN materials gm ON gm.id=g.material_id
         WHERE gi.question_id=q.id AND g.deleted_at IS NULL
           AND (g.code LIKE ? OR g.title LIKE ? OR g.stem_text LIKE ? OR gm.title LIKE ? OR gm.body_text LIKE ?))` : ""})`;
-    bind.push(like, like, like, like, like, like, ...(grouped ? [like, like, like, like, like] : []));
+    bind.push(like, like, like, like, like, like, like, like, like, ...(grouped ? [like, like, like, like, like] : []));
   }
   sql += " ORDER BY q.code LIMIT 500";
   const rows = (await db.prepare(sql).bind(...bind).all()).results as any[];
