@@ -104,15 +104,18 @@ export async function listQuestions(c: Ctx) {
     bind.push(p.get("status"), ...(grouped ? [p.get("status")] : []));
   }
   if (p.get("catalog")) {
+    // 子树只算一次（json_each 传参），禁止在逐行 EXISTS 里重复递归扫目录（行读额度）
+    const sub = (await db.prepare(
+      "WITH RECURSIVE sub(id) AS (SELECT ? UNION ALL SELECT n.id FROM catalog_nodes n JOIN sub ON n.parent_id=sub.id) SELECT id FROM sub",
+    ).bind(+p.get("catalog")!).all()).results as any[];
+    const subJson = JSON.stringify(sub.map((x) => x.id));
     where.push(
-      `(q.catalog_node_id IN (WITH RECURSIVE sub(id) AS (SELECT ? UNION ALL SELECT n.id FROM catalog_nodes n JOIN sub ON n.parent_id=sub.id) SELECT id FROM sub)
-        OR EXISTS(SELECT 1 FROM question_catalogs qc WHERE qc.question_id=q.id AND qc.catalog_node_id IN
-          (WITH RECURSIVE sub2(id) AS (SELECT ? UNION ALL SELECT n.id FROM catalog_nodes n JOIN sub2 ON n.parent_id=sub2.id) SELECT id FROM sub2))
+      `(q.catalog_node_id IN (SELECT value FROM json_each(?))
+        OR EXISTS(SELECT 1 FROM question_catalogs qc WHERE qc.question_id=q.id AND qc.catalog_node_id IN (SELECT value FROM json_each(?)))
         ${grouped ? `OR EXISTS(SELECT 1 FROM question_group_items gi JOIN question_groups g ON g.id=gi.group_id
-          WHERE gi.question_id=q.id AND g.deleted_at IS NULL AND g.catalog_node_id IN
-          (WITH RECURSIVE sub3(id) AS (SELECT ? UNION ALL SELECT n.id FROM catalog_nodes n JOIN sub3 ON n.parent_id=sub3.id) SELECT id FROM sub3))` : ""})`,
+          WHERE gi.question_id=q.id AND g.deleted_at IS NULL AND g.catalog_node_id IN (SELECT value FROM json_each(?)))` : ""})`,
     );
-    bind.push(+p.get("catalog")!, +p.get("catalog")!, ...(grouped ? [+p.get("catalog")!] : []));
+    bind.push(subJson, subJson, ...(grouped ? [subJson] : []));
   }
   if (p.get("section")) {
     where.push("(q.section_id=? OR EXISTS(SELECT 1 FROM question_group_items gi JOIN question_groups g ON g.id=gi.group_id WHERE gi.question_id=q.id AND g.deleted_at IS NULL AND g.section_id=?))");
@@ -168,7 +171,9 @@ export async function listQuestions(c: Ctx) {
   const hasFilter = !!(kw || qtype || p.get("catalog") || p.get("kp") || p.get("diff") || p.get("tag") || (manage && p.get("status")));
   let groups: any[] = [];
   if (grouped) {
-    const all = await loadGroups(db, { manage });
+    // 有筛选时只载入命中小题所属的组，不全量载入所有复合题
+    const hitGroupIds = hasFilter ? [...new Set(matched.map((q: any) => q.group_id).filter(Boolean))] : undefined;
+    const all = hasFilter && !hitGroupIds!.length ? [] : await loadGroups(db, { manage, ids: hitGroupIds });
     groups = hasFilter
       ? all.filter((g) => g.children.some((q: any) => matchedIds.includes(q.id)))
       : all;

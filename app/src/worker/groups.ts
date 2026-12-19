@@ -9,9 +9,12 @@ import { createQuestionCore } from "./manage";
 type Ctx = Context<AppEnv>;
 const STATUSES = ["draft", "published", "retired"];
 
+let hasGroupsCache: boolean | null = null;
 export async function hasGroups(db: D1Database) {
+  if (hasGroupsCache !== null) return hasGroupsCache;
   const r = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='question_groups'").first().catch(() => null);
-  return !!r;
+  hasGroupsCache = !!r;
+  return hasGroupsCache;
 }
 
 /** 载入复合题（含材料、小题全量、知识点/标签并集、总分）。manage=false 时只取已发布整组+已发布小题。 */
