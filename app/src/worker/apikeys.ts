@@ -220,6 +220,7 @@ export async function apiDocs(c: Ctx) {
       ["PUT", "/api/catalog/:id", "questions:write", "改目录节点"],
       ["POST", "/api/attachments", "questions:write", "上传附件 base64 {owner_type,owner_id,file_name,data_base64}"],
       ["POST", "/api/import", "questions:write", "整卷批量导入 {source_file,materials,questions,groups}，题目/组可带 section 板块"],
+      ["POST", "/api/questions/tags", "questions:write", "批量打标签 {question_ids,group_ids,tags}，标签口径来源+用途+特色"],
       ["POST", "/api/questions/section", "questions:write", "批量定板块 {question_ids,group_ids,section}，板块固定7个：字词练习/句子练习/积累背诵/阅读理解/口语交际/习作表达/综合实践"],
       ["POST", "/api/papers/:id/usage", "papers:write", "使用记录回写+试卷状态"],
       ["GET", "/api/backup", "backup", "备份状态"],

@@ -248,3 +248,51 @@ export async function assignSection(c: Ctx) {
   await audit(db, "section", sec.id, "assign", { questions, groups }, actorOf(c.get("auth")));
   return c.json({ ok: true, section_id: sec.id, questions, groups });
 }
+
+/** POST /api/questions/tags 批量打标签 {question_ids,group_ids,tags}（追加不覆盖；组级联小题；
+ *  标签口径：来源+用途+特色受控词表，每题至少一个；关联已发布题的标签同步转正） */
+export async function assignTags(c: Ctx) {
+  const body = (await c.req.json().catch(() => ({}))) as any;
+  const names: string[] = [...new Set<string>((Array.isArray(body.tags) ? body.tags : []).map((x: any) => String(x).trim()).filter(Boolean))];
+  if (!names.length) return c.json({ error: "tags 必填" }, 400);
+  const qids: number[] = Array.isArray(body.question_ids) ? body.question_ids.map(Number).filter(Boolean) : [];
+  const gids: number[] = Array.isArray(body.group_ids) ? body.group_ids.map(Number).filter(Boolean) : [];
+  if (!qids.length && !gids.length) return c.json({ error: "question_ids/group_ids 至少给一个" }, 400);
+  const db = c.env.DB;
+  const actor = actorOf(c.get("auth"));
+  const allQids = [...qids];
+  for (const gid of gids) {
+    const kids = (await db.prepare("SELECT question_id FROM question_group_items WHERE group_id=?").bind(gid).all()).results as any[];
+    allQids.push(...kids.map((k) => k.question_id));
+  }
+  const uniqQids = [...new Set(allQids)];
+  let anyPublished = false;
+  for (let i = 0; i < uniqQids.length; i += 90) {
+    const part = uniqQids.slice(i, i + 90);
+    const r = await db.prepare(`SELECT COUNT(*) AS n FROM questions WHERE id IN (${part.map(() => "?").join(",")}) AND status='published' AND deleted_at IS NULL`)
+      .bind(...part).first<any>();
+    if (r?.n) anyPublished = true;
+  }
+  const tagIds: number[] = [];
+  for (const name of names) {
+    await db.prepare("INSERT OR IGNORE INTO tags(name,status) VALUES(?,'draft')").bind(name).run()
+      .catch(async () => { await db.prepare("INSERT OR IGNORE INTO tags(name) VALUES(?)").bind(name).run().catch(() => {}); });
+    const tag = await db.prepare("SELECT id FROM tags WHERE name=?").bind(name).first<any>();
+    if (tag) tagIds.push(tag.id);
+  }
+  let assigned = 0;
+  for (const tid of tagIds) {
+    for (let i = 0; i < uniqQids.length; i += 90) {
+      const part = uniqQids.slice(i, i + 90);
+      const stmts = part.map((qid) => db.prepare("INSERT OR IGNORE INTO question_tags(question_id,tag_id) VALUES(?,?)").bind(qid, tid));
+      const res: any[] = await db.batch(stmts);
+      assigned += res.reduce((s, r) => s + (r.meta?.changes || 0), 0);
+    }
+    for (const gid of gids) {
+      await db.prepare("INSERT OR IGNORE INTO question_group_tags(group_id,tag_id) VALUES(?,?)").bind(gid, tid).run().catch(() => {});
+    }
+    if (anyPublished) await db.prepare("UPDATE tags SET status='published' WHERE id=?").bind(tid).run().catch(() => {});
+  }
+  await audit(db, "tag", tagIds[0] || 0, "assign", { tags: names, questions: uniqQids.length, groups: gids.length, assigned }, actor);
+  return c.json({ ok: true, tags: names, questions: uniqQids.length, groups: gids.length, assigned });
+}
