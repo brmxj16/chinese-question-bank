@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Question, QuestionGroup } from "../types";
 import { Card, IconButton, Tag, TagList } from "./ui";
-import { MaterialBody, isDuplicateTitle, normalizeRichHtml } from "./material";
+import { AttachmentImages, MaterialBody, isDuplicateTitle, normalizeRichHtml } from "./material";
 import { qtypeLabel } from "../../shared/qtype";
 
 // 题库浏览卡片（owner 2026-12-18 界面优化）：
@@ -120,6 +120,7 @@ export default function QuestionCard({
 
       <div className="mt-1.5 font-song text-[14px] leading-6">
         {q.stem_html ? <div className="rich-text" dangerouslySetInnerHTML={{ __html: normalizeRichHtml(q.stem_html) }} /> : <p>{q.stem_text}</p>}
+        <AttachmentImages attachments={q.attachments} />
       </div>
       <Options q={q} />
       {showAnswer && <AnswerBlock q={q} />}
@@ -235,6 +236,7 @@ export function CompositeCard({
                     </div>
                     <div className="mt-0.5 font-song text-[14px] leading-6">
                       {q.stem_html ? <div className="rich-text" dangerouslySetInnerHTML={{ __html: normalizeRichHtml(q.stem_html) }} /> : <p>{q.stem_text}</p>}
+                      <AttachmentImages attachments={q.attachments} />
                     </div>
                     <Options q={q} />
                     {showAnswers && <AnswerBlock q={q} />}

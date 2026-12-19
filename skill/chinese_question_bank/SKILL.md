@@ -313,3 +313,11 @@ description: 私有语文题库的录题系统协议与组卷规范。首次部�
 录题 payload 题目/组带 `tags`；整卷导入后可用 `POST /api/questions/tags`
 批量补打（组级联小题）。录后逐题复查含标签是否齐全、口径是否一致。
 没有标签的题不算录完。
+
+## 图片题
+
+题目/材料可以带图片：录题时把图片经 `POST /api/attachments` 上传挂到
+题目（owner_type=question）或材料（owner_type=material），题干/材料正文
+保留「如图」等原表述；浏览卡片与学生/教师版预览会自动渲染图片附件。
+原卷图片从 docx/pptx 内嵌媒体或 PDF 页面提取，不用截图糊图；录后复查
+含图片是否挂对、能打开。

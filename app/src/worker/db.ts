@@ -41,7 +41,16 @@ export async function questionsWithOptions(db: D1Database, rows: any[], options:
     const sr = (await db.prepare("SELECT id,name FROM sections").all()).results as any[];
     sectionNames = Object.fromEntries(sr.map((x) => [x.id, x.name]));
   } catch { /* 迁移 006 前 */ }
+  // 图片附件（题目/材料）：卡片与试卷预览直接渲染 /api/attachments/:id
+  let attRows: any[] = [];
+  try {
+    attRows = (await db.prepare(
+      "SELECT id,owner_type,owner_id,file_name,mime_type,sort_order FROM attachments ORDER BY sort_order,id").all()).results as any[];
+  } catch { /* 无附件表兜底 */ }
+  for (const m of Object.values(materials) as any[])
+    m.attachments = attRows.filter((a) => a.owner_type === "material" && a.owner_id === m.id);
   for (const r of rows) {
+    r.attachments = attRows.filter((a) => a.owner_type === "question" && a.owner_id === r.id);
     r.section = r.section_id ? sectionNames[r.section_id] || null : null;
     const m = membership[r.id];
     r.group_id = m?.group_id ?? null;

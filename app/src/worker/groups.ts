@@ -62,6 +62,13 @@ export async function loadGroups(db: D1Database, opts: { ids?: number[]; manage?
       .map((i) => childById.get(i.question_id) ? { ...childById.get(i.question_id), sub_label: i.sub_label || "", sort_order: i.sort_order, group_id: g.id, group_code: g.code } : null)
       .filter(Boolean);
     g.section = g.section_id ? sectionNames[g.section_id] || null : null;
+    if (g.material && !g.material.attachments) {
+      try {
+        g.material.attachments = ((await db.prepare(
+          "SELECT id,owner_type,owner_id,file_name,mime_type,sort_order FROM attachments WHERE owner_type='material' AND owner_id=? ORDER BY sort_order,id",
+        ).bind(g.material.id).all()).results as any[]);
+      } catch { g.material.attachments = []; }
+    }
     g.child_ids = g.children.map((q: any) => q.id);
     g.child_count = g.children.length;
     g.total_score = g.children.reduce((s: number, q: any) => s + (+q.default_score || 0), 0);

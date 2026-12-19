@@ -32,6 +32,7 @@ export interface Meta {
   tag_counts?: { name: string; question_count: number; status?: string }[];
   stats?: { questions: number; papers: number; basket: number; materials: number; groups?: number; group_children?: number; units?: number };
 }
+export interface Attachment { id: number; file_name?: string; mime_type?: string }
 export interface Option {
   id: number;
   label: string;
@@ -67,7 +68,8 @@ export interface Question {
   section_id?: number | null;
   section?: string | null;
   options: Option[];
-  material?: { id: number; title?: string; body_html?: string; body_text?: string } | null;
+  attachments?: Attachment[];
+  material?: { id: number; title?: string; body_html?: string; body_text?: string; attachments?: Attachment[] } | null;
   kind?: "single";
   group_id?: number | null;
   group_code?: string | null;
@@ -87,7 +89,8 @@ export interface QuestionGroup {
   status?: string;
   deleted_at?: string | null;
   source_ref?: string;
-  material?: { id: number; title?: string; body_html?: string; body_text?: string } | null;
+  attachments?: Attachment[];
+  material?: { id: number; title?: string; body_html?: string; body_text?: string; attachments?: Attachment[] } | null;
   children: Question[];
   child_ids: number[];
   child_count: number;

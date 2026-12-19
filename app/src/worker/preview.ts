@@ -39,6 +39,9 @@ function previewHtml(paper: any, items: any[], sections: any[], version: string)
     bySection.get(key)!.push(it);
   }
   const secTitle = (key: any) => { const t = sections.find((s) => s.id === key)?.title || (typeof key === "string" ? key : "题目"); return QTYPE_LABELS[t] || t; };
+  const attImgs = (atts: any[] | undefined) => (atts || [])
+    .filter((a) => String(a.mime_type || "").startsWith("image/"))
+    .map((a) => `<p class="att"><img src="/api/attachments/${a.id}" alt="${esc(a.file_name || "题图")}"></p>`).join("");
   let n = 0;
   let body = "";
   const seenMaterials = new Set();
@@ -51,7 +54,7 @@ function previewHtml(paper: any, items: any[], sections: any[], version: string)
       if (q.kind === "composite") {
         body += `<div class="q composite"><p><b>${n}.（${it.score} 分）</b>${q.title ? esc(q.title) : "复合题"}</p>`;
         if (q.stem_html || q.stem_text) body += `<div>${q.stem_html ? rich(q.stem_html) : esc(q.stem_text)}</div>`;
-        if (q.material) body += `<div class="material">${q.material.title ? `<p><b>${esc(q.material.title)}</b></p>` : ""}<div>${q.material.body_html ? rich(q.material.body_html) : esc(q.material.body_text || "")}</div></div>`;
+        if (q.material) body += `<div class="material">${q.material.title ? `<p><b>${esc(q.material.title)}</b></p>` : ""}<div>${q.material.body_html ? rich(q.material.body_html) : esc(q.material.body_text || "")}</div>${attImgs(q.material.attachments)}</div>`;
         (q.children || []).forEach((child: any, idx: number) => {
           body += `<div class="subq"><p><b>${child.sub_label || `（${idx + 1}）`}（${child.default_score ?? ""} 分）</b>${child.stem_html ? rich(child.stem_html) : esc(child.stem_text || "")}</p>`;
           if (child.options?.length)
@@ -67,9 +70,9 @@ function previewHtml(paper: any, items: any[], sections: any[], version: string)
       }
       if (q.material && !seenMaterials.has(q.material.id)) {
         seenMaterials.add(q.material.id);
-        body += `<div class="material">${q.material.title ? `<p><b>${esc(q.material.title)}</b></p>` : ""}<div>${q.material.body_html ? rich(q.material.body_html) : esc(q.material.body_text || "")}</div></div>`;
+        body += `<div class="material">${q.material.title ? `<p><b>${esc(q.material.title)}</b></p>` : ""}<div>${q.material.body_html ? rich(q.material.body_html) : esc(q.material.body_text || "")}</div>${attImgs(q.material.attachments)}</div>`;
       }
-      body += `<div class="q"><p><b>${n}.（${it.score} 分）</b>${q.stem_html ? rich(q.stem_html) : esc(q.stem_text || "")}</p>`;
+      body += `<div class="q"><p><b>${n}.（${it.score} 分）</b>${q.stem_html ? rich(q.stem_html) : esc(q.stem_text || "")}</p>${attImgs(q.attachments)}`;
       if (q.options?.length)
         body +=
           '<div class="opts">' +
@@ -87,7 +90,7 @@ function previewHtml(paper: any, items: any[], sections: any[], version: string)
 <style>body{font-family:"Songti SC","STSong","SimSun",serif;max-width:800px;margin:24px auto;padding:0 20px;line-height:1.8;color:#1c2b2a}
 h1{text-align:center;font-size:22px}h2{font-size:17px;margin-top:28px}.meta{text-align:center;color:#4c5b58}
 .q{margin:14px 0;page-break-inside:avoid;white-space:pre-line}.subq{margin:10px 0 10px 18px;page-break-inside:avoid}.opts{display:flex;flex-wrap:wrap;gap:8px 32px;margin-left:24px}
-.material{white-space:pre-line;background:#f4f6f4;border:1px solid #d8dedb;padding:12px 16px;margin:16px 0}
+.att img{max-width:100%;max-height:420px}.material{white-space:pre-line;background:#f4f6f4;border:1px solid #d8dedb;padding:12px 16px;margin:16px 0}
 .ans{background:#eef4f1;border-left:3px solid #2f6f6a;padding:8px 14px;margin:8px 0 8px 24px}
 .code{color:#66736f;font-size:13px}
 .lines{height:110px;border-bottom:1px solid #bbb;margin:8px 24px;background:repeating-linear-gradient(transparent,transparent 35px,#ddd 36px)}
