@@ -1,4 +1,4 @@
-// API Key 管理（2026-12-18 定）：给 Muse / 外部工具留接口。
+// API Key 管理（owner 2026-12-18 定）：给 Muse / 外部工具留接口。
 // 拿着 api_key 就能调 /api/* 选题、出卷、录题，不用网页 cookie，也不必直连 D1。
 // 安全口径：
 // - 明文 key 只在创建时返回一次，库里只存 SHA-256 哈希 + 前缀（列表只显前缀）；
@@ -183,7 +183,7 @@ export async function apiDocs(c: Ctx) {
       "read 含题目答案与解析，key 等同题库钥匙，不要外发；泄露立即在网页吊销。",
       "api_key 不能管理 key 本身（增发/吊销只允许网页登录）。",
       "选题出卷典型流程：GET /api/meta 看目录域 → GET /api/questions?catalog=&kp=&qtype=&diff=&q= 筛题 → POST /api/papers 建卷 → POST /api/papers/:id/items 批量插题（自动冻结快照、去重、算总分）→ GET /api/papers/:id 取卷 / GET /preview/:id?version=student|teacher 预览。",
-      "录题典型流程：POST /api/knowledge、POST /api/tags 先建词（近似会 409 提示复用）→ POST /api/questions 录单题（默认 draft）→ POST /api/groups 组复合题 → POST /api/questions/batch-publish 批量发布。",
+      "录题典型流程：整卷用 POST /api/import 一次导入（materials+questions+groups，题目带 stem_html 富文本、knowledge_names 按域建词、默认 draft）→ owner确认后 POST /api/questions/batch-publish 批量发布。单题也可用 POST /api/questions（带 stem_html/material_id/knowledge_names），复合题 POST /api/groups 可内联 material 与 children。富文本只保留排版标签与 emphasis-dot/punct-blank/poem-center 三个 class，服务端清洗。",
     ],
     endpoints: [
       ["GET", "/api/whoami", "read", "验 key、看身份与权限"],
@@ -213,6 +213,14 @@ export async function apiDocs(c: Ctx) {
       ["POST", "/api/papers/:id/items", "papers:write", "批量插题 {items}（去重+冻结快照）"],
       ["DELETE", "/api/papers/:id/items/:itemId", "papers:write", "移除卷内题"],
       ["GET", "/preview/:id?version=student|teacher", "read", "学生版/教师版预览 HTML"],
+      ["POST", "/api/materials", "questions:write", "新建阅读材料 {title,body_text,body_html}"],
+      ["GET", "/api/materials/:id", "read", "材料详情+附件清单"],
+      ["PUT", "/api/materials/:id", "questions:write", "编辑材料"],
+      ["POST", "/api/catalog", "questions:write", "补目录节点 {parent_id,name,node_type}"],
+      ["PUT", "/api/catalog/:id", "questions:write", "改目录节点"],
+      ["POST", "/api/attachments", "questions:write", "上传附件 base64 {owner_type,owner_id,file_name,data_base64}"],
+      ["POST", "/api/import", "questions:write", "整卷批量导入 {source_file,materials,questions,groups}"],
+      ["POST", "/api/papers/:id/usage", "papers:write", "使用记录回写+试卷状态"],
       ["GET", "/api/backup", "backup", "备份状态"],
       ["POST", "/api/backup", "backup", "立即全量快照到 R2"],
     ].map(([method, path, scope, desc]) => ({ method, path, scope, desc })),

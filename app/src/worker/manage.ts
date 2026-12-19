@@ -1,10 +1,11 @@
-// 题目管理（手动纠错入口）：增删改查。批量录题仍由 Muse 对话完成。
+// 题目管理（owner手动纠错入口）：增删改查。批量录题仍由 Muse 对话完成。
 // 删除为软删除（deleted_at），编号永不复用；已入试卷的题目靠 paper_items 快照不受影响。
 import type { Context } from "hono";
 import type { AppEnv, Env } from "./types";
 import { actorOf, esc, now } from "./types";
 import { questionsWithOptions } from "./db";
 import { domainLabel, domainOfCatalog, normalizeTerm, publishVocabForQuestions, similarTerms } from "./vocab";
+import { sanitizeHtml } from "./sanitize";
 
 type Ctx = Context<AppEnv>;
 
@@ -31,6 +32,12 @@ async function fingerprint(text: string) {
 
 interface QuestionInput {
   stem_text: string;
+  stem_html: string;
+  answer_html: string;
+  material_id: number | null;
+  knowledge_names: string[];
+  source_type: string;
+  extra_json: string | null;
   answer_text: string;
   explanation: string;
   qtype: string;
@@ -42,7 +49,7 @@ interface QuestionInput {
   catalog_node_id: number | null;
   knowledge_ids: number[];
   tags: string[];
-  options: { label: string; content_text: string; is_correct: number }[];
+  options: { label: string; content_text: string; content_html: string; is_correct: number }[];
   source_ref: string;
 }
 
@@ -58,12 +65,19 @@ function parseInput(body: any): { input?: QuestionInput; error?: string } {
     .map((o: any, i: number) => ({
       label: String(o.label || "ABCDEFGH"[i] || i + 1).trim(),
       content_text: String(o.content_text ?? "").trim(),
+      content_html: o.content_html ? sanitizeHtml(o.content_html) : "",
       is_correct: o.is_correct ? 1 : 0,
     }))
     .filter((o: any) => o.content_text);
   return {
     input: {
       stem_text: stem,
+      stem_html: body.stem_html ? sanitizeHtml(body.stem_html) : "",
+      answer_html: body.answer_html ? sanitizeHtml(body.answer_html) : "",
+      material_id: body.material_id ? +body.material_id : null,
+      knowledge_names: [...new Set<string>((Array.isArray(body.knowledge_names) ? body.knowledge_names : []).map((x: any) => String(x).trim()).filter(Boolean))],
+      source_type: String(body.source_type ?? "").trim(),
+      extra_json: body.extra_json == null ? null : (typeof body.extra_json === "string" ? body.extra_json : JSON.stringify(body.extra_json)),
       answer_text: String(body.answer_text ?? "").trim(),
       explanation: String(body.explanation ?? "").trim(),
       qtype,
@@ -116,7 +130,7 @@ async function syncRelations(db: D1Database, qid: number, input: QuestionInput):
     stmts.push(
       db
         .prepare("INSERT INTO question_options(question_id,label,content_html,content_text,is_correct,sort_order) VALUES(?,?,?,?,?,?)")
-        .bind(qid, o.label, esc(o.content_text), o.content_text, o.is_correct, i),
+        .bind(qid, o.label, o.content_html || esc(o.content_text), o.content_text, o.is_correct, i),
     ),
   );
   input.knowledge_ids.forEach((kid, i) =>
@@ -176,28 +190,55 @@ async function fullQuestion(db: D1Database, id: number) {
   return full;
 }
 
-/** POST /api/questions 新增题目（手动纠错入口的单题新增） */
-export async function createQuestion(c: Ctx) {
-  const body = (await c.req.json().catch(() => ({}))) as any;
+
+/** knowledge_names 按题目所属域解析：同域同名复用，缺失则新建 draft 词（有界词典由调用方清单确认把关）。 */
+async function resolveKnowledgeNames(db: D1Database, input: QuestionInput, actor: string): Promise<string | null> {
+  if (!input.knowledge_names.length) return null;
+  const domainId = await domainOfCatalog(db, input.catalog_node_id);
+  if (!domainId) return "用 knowledge_names 录题须先定目录归属（知识点按域解析）";
+  for (const name of input.knowledge_names) {
+    let row = await db.prepare("SELECT id FROM knowledge_points WHERE domain_catalog_id=? AND name=?").bind(domainId, name).first<any>();
+    if (!row) {
+      row = await db.prepare(
+        "INSERT INTO knowledge_points(parent_id,domain_catalog_id,name,description,sort_order,status,created_at,updated_at,created_by) VALUES(NULL,?,?,'',0,'draft',?,?,?) RETURNING id",
+      ).bind(domainId, name, now(), now(), actor).first<any>();
+      await db.prepare("INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('knowledge_point',?,'create',?,?,?)")
+        .bind(row.id, JSON.stringify({ name, domain_catalog_id: domainId, via: "knowledge_names" }), actor, now()).run().catch(() => {});
+    }
+    if (!input.knowledge_ids.includes(row.id)) input.knowledge_ids.push(row.id);
+  }
+  return null;
+}
+
+/** POST /api/questions 新增题目（手动纠错入口的单题新增；Muse 录题可带 stem_html/material_id/knowledge_names） */
+export async function createQuestionCore(
+  db: D1Database, body: any, actor: string,
+): Promise<{ question?: any; warnings?: string[]; error?: string; status?: number }> {
   const { input, error } = parseInput(body);
-  if (error || !input) return c.json({ error }, 400);
-  const db = c.env.DB;
+  if (error || !input) return { error, status: 400 };
   if (input.catalog_node_id) {
     const node = await db.prepare("SELECT id FROM catalog_nodes WHERE id=?").bind(input.catalog_node_id).first();
-    if (!node) return c.json({ error: "目录节点不存在" }, 400);
+    if (!node) return { error: "目录节点不存在", status: 400 };
   }
+  if (input.material_id) {
+    const mat = await db.prepare("SELECT id FROM materials WHERE id=? AND deleted_at IS NULL").bind(input.material_id).first();
+    if (!mat) return { error: "材料不存在", status: 400 };
+  }
+  const nameError = await resolveKnowledgeNames(db, input, actor);
+  if (nameError) return { error: nameError, status: 400 };
   const kpError = await validateKnowledgeDomain(db, input);
-  if (kpError) return c.json({ error: kpError }, 400);
+  if (kpError) return { error: kpError, status: 400 };
   const cols = await tableColumns(db, "questions");
   const code = await nextQuestionCode(db);
   const ts = now();
   const values: Record<string, any> = {
     code,
+    material_id: input.material_id,
     catalog_node_id: input.catalog_node_id,
     qtype: input.qtype,
-    stem_html: `<p>${esc(input.stem_text)}</p>`,
+    stem_html: input.stem_html || `<p>${esc(input.stem_text)}</p>`,
     stem_text: input.stem_text,
-    answer_html: input.answer_text ? `<p>${esc(input.answer_text)}</p>` : "",
+    answer_html: input.answer_html || (input.answer_text ? `<p>${esc(input.answer_text)}</p>` : ""),
     answer_text: input.answer_text,
     explanation: input.explanation,
     difficulty: input.difficulty,
@@ -206,9 +247,10 @@ export async function createQuestion(c: Ctx) {
     est_minutes: input.est_minutes,
     status: input.status,
     version: 1,
-    source_type: "手动录入",
+    source_type: input.source_type || "手动录入",
     source_ref: input.source_ref,
-    created_by: actorOf(c.get("auth")),
+    extra_json: input.extra_json,
+    created_by: actor,
     created_at: ts,
     updated_at: ts,
   };
@@ -220,8 +262,15 @@ export async function createQuestion(c: Ctx) {
     .first<any>();
   const warnings = await syncRelations(db, row.id, input);
   if (input.status === "published") await publishVocabForQuestions(db, [row.id]);
-  await audit(db, row.id, "create", { code }, actorOf(c.get("auth")));
-  return c.json({ question: await fullQuestion(db, row.id), warnings }, 201);
+  await audit(db, row.id, "create", { code }, actor);
+  return { question: await fullQuestion(db, row.id), warnings };
+}
+
+export async function createQuestion(c: Ctx) {
+  const body = (await c.req.json().catch(() => ({}))) as any;
+  const r = await createQuestionCore(c.env.DB, body, actorOf(c.get("auth")));
+  if (r.error) return c.json({ error: r.error }, (r.status || 400) as any);
+  return c.json({ question: r.question, warnings: r.warnings }, 201);
 }
 
 /** PUT /api/questions/:id 编辑题目（试卷快照不受影响；旧版进 question_revisions） */
@@ -237,6 +286,8 @@ export async function updateQuestion(c: Ctx) {
     const node = await db.prepare("SELECT id FROM catalog_nodes WHERE id=?").bind(input.catalog_node_id).first();
     if (!node) return c.json({ error: "目录节点不存在" }, 400);
   }
+  const nameError = await resolveKnowledgeNames(db, input, actorOf(c.get("auth")));
+  if (nameError) return c.json({ error: nameError }, 400);
   const kpError = await validateKnowledgeDomain(db, input);
   if (kpError) return c.json({ error: kpError }, 400);
   // 修订留痕：先存旧版快照（表不存在时跳过，不阻断编辑）
@@ -247,11 +298,12 @@ export async function updateQuestion(c: Ctx) {
     .catch(() => {});
   const cols = await tableColumns(db, "questions");
   const values: Record<string, any> = {
+    material_id: input.material_id ?? old.material_id ?? null,
     catalog_node_id: input.catalog_node_id,
     qtype: input.qtype,
-    stem_html: `<p>${esc(input.stem_text)}</p>`,
+    stem_html: input.stem_html || `<p>${esc(input.stem_text)}</p>`,
     stem_text: input.stem_text,
-    answer_html: input.answer_text ? `<p>${esc(input.answer_text)}</p>` : "",
+    answer_html: input.answer_html || (input.answer_text ? `<p>${esc(input.answer_text)}</p>` : ""),
     answer_text: input.answer_text,
     explanation: input.explanation,
     difficulty: input.difficulty,
@@ -309,7 +361,7 @@ function parseIdList(v: any): number[] | null {
 }
 
 /**
- * POST /api/questions/batch-publish 题目管理批量发布（2026-12-18 要求）。
+ * POST /api/questions/batch-publish 题目管理批量发布（owner 2026-12-18 要求）。
  * 入参 { question_ids, group_ids }（各自去重校验）：
  * - 单题/子题 draft/retired → published（version+1、audit batch_publish）；已发布跳过。
  * - 复合题组 → published 且级联全部子题 published（组状态同步规则）；
@@ -396,7 +448,7 @@ export async function batchPublish(c: Ctx) {
     ).bind(g.id, JSON.stringify({ code: g.code, from: g.status, to: "published", cascaded_child_ids: changedKids }), actorOf(c.get("auth")), ts));
   }
   if (stmts.length) await db.batch(stmts);
-  // 发布同步关联待发布知识点/标签（2026-12-18 定）
+  // 发布同步关联待发布知识点/标签（owner 2026-12-18 定）
   // 已发布题被再次勾选发布时，其关联待发布词也应转正（题目本身计跳过）
   const vocabQids = [...new Set([...toPublish.keys(),
     ...direct.filter((q) => q.status === "published").map((q) => q.id),
@@ -418,7 +470,7 @@ export async function batchPublish(c: Ctx) {
 }
 
 /**
- * GET /api/recycle 回收站（2026-12-18 定）：软删单题 + 软删复合题整组（含子题）。
+ * GET /api/recycle 回收站（owner 2026-12-18 定）：软删单题 + 软删复合题整组（含子题）。
  * 恢复口径：清 deleted_at，状态恢复删除前原状态（软删不改 status）；编号不复用；
  * 单独删除的子题已移出复合题，恢复为单题；整组恢复连带恢复组内被删子题。
  * 每月 cron 清理删除超过 7 天的数据（cleanup.ts），回收站只保留近一周可恢复窗口。

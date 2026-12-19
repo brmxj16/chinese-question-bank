@@ -1,8 +1,10 @@
 import type { Context } from "hono";
 import type { AppEnv, Env } from "./types";
 import { actorOf, DIFF, esc, now } from "./types";
-import { questionsWithOptions } from "./db";
+import { questionsWithOptions, queryIn } from "./db";
 import { normalizeTerm, publishVocabForQuestions, similarTerms } from "./vocab";
+import { sanitizeHtml } from "./sanitize";
+import { createQuestionCore } from "./manage";
 
 type Ctx = Context<AppEnv>;
 const STATUSES = ["draft", "published", "retired"];
@@ -25,9 +27,7 @@ export async function loadGroups(db: D1Database, opts: { ids?: number[]; manage?
   if (!groups.length) return [];
   const gids = groups.map((g) => g.id);
   const ph = gids.map(() => "?").join(",");
-  const items = (await db.prepare(
-    `SELECT * FROM question_group_items WHERE group_id IN (${ph}) ORDER BY group_id,sort_order`,
-  ).bind(...gids).all()).results as any[];
+  const items = await queryIn(db, "SELECT * FROM question_group_items WHERE group_id IN ({ph}) ORDER BY group_id,sort_order", gids);
   const qids = [...new Set(items.map((i) => i.question_id))];
   let children: any[] = [];
   if (qids.length) {
@@ -43,7 +43,7 @@ export async function loadGroups(db: D1Database, opts: { ids?: number[]; manage?
   const childById = new Map(children.map((q) => [q.id, q]));
   const mats = [...new Set(groups.map((g) => g.material_id).filter(Boolean))];
   const materials: Record<number, any> = mats.length
-    ? Object.fromEntries(((await db.prepare(`SELECT id,title,body_html,body_text,source FROM materials WHERE id IN (${mats.map(() => "?").join(",")})`).bind(...mats).all()).results as any[]).map((m) => [m.id, m]))
+    ? Object.fromEntries((await queryIn(db, "SELECT id,title,body_html,body_text,source FROM materials WHERE id IN ({ph})", mats)).map((m) => [m.id, m]))
     : {};
   const tagRows = (await db.prepare(
     `SELECT gt.group_id,t.name FROM question_group_tags gt JOIN tags t ON t.id=gt.tag_id WHERE gt.group_id IN (${ph}) ${opts.manage ? "" : "AND COALESCE(t.status,'published')<>'draft'"} ORDER BY t.name`,
@@ -59,7 +59,7 @@ export async function loadGroups(db: D1Database, opts: { ids?: number[]; manage?
     g.child_ids = g.children.map((q: any) => q.id);
     g.child_count = g.children.length;
     g.total_score = g.children.reduce((s: number, q: any) => s + (+q.default_score || 0), 0);
-    // 复合题整体难度（2026-12-18 定）：默认子题难度按分值加权平均四舍五入 1-5
+    // 复合题整体难度（owner 2026-12-18 定）：默认子题难度按分值加权平均四舍五入 1-5
     // （无分值则简单平均）；extra_json.difficulty_override 手动覆盖优先，不改表结构。
     let extra: any = {};
     try { extra = g.extra_json ? JSON.parse(g.extra_json) : {}; } catch { extra = {}; }
@@ -137,6 +137,10 @@ function parseGroupInput(body: any) {
   return {
     title: String(body.title ?? "").trim(),
     stem_text: String(body.stem_text ?? "").trim(),
+    stem_html: body.stem_html ? sanitizeHtml(body.stem_html) : "",
+    material: body.material && typeof body.material === "object" ? body.material : null,
+    children: Array.isArray(body.children) ? body.children : null,
+    source_type: String(body.source_type ?? "").trim(),
     status: STATUSES.includes(body.status) ? body.status : (body.status ? "__invalid__" : "published"),
     catalog_node_id: body.catalog_node_id ? +body.catalog_node_id : null,
     material_id: body.material_id ? +body.material_id : null,
@@ -168,34 +172,63 @@ async function syncChildren(db: D1Database, gid: number, childIds: number[]) {
   await db.batch(stmts);
 }
 
-/** POST /api/groups 新增复合题（手动纠错入口；批量录题仍由 Muse 对话完成） */
-export async function createGroup(c: Ctx) {
-  const db = c.env.DB;
-  if (!(await hasGroups(db))) return c.json({ error: "复合题结构尚未迁移" }, 400);
-  const input = parseGroupInput(await c.req.json().catch(() => ({})));
-  if (input.status === "__invalid__") return c.json({ error: "状态不合法（只能是待审/已发布/已退役，删除请走回收站）" }, 400);
-  if (!input.title && !input.stem_text) return c.json({ error: "请填写复合题标题或主题干" }, 400);
+/** 新增复合题核心：可带 material 内联新建材料、children 内联新建小题（Muse 录题用）。 */
+export async function createGroupCore(
+  db: D1Database, body: any, actor: string,
+): Promise<{ group?: any; warnings?: string[]; child_ids?: number[]; material_id?: number | null; error?: string; status?: number }> {
+  if (!(await hasGroups(db))) return { error: "复合题结构尚未迁移", status: 400 };
+  const input = parseGroupInput(body);
+  if (input.status === "__invalid__") return { error: "状态不合法（只能是待审/已发布/已退役，删除请走回收站）", status: 400 };
+  if (!input.title && !input.stem_text) return { error: "请填写复合题标题或主题干", status: 400 };
+  // 内联材料
+  if (!input.material_id && input.material) {
+    const m = input.material;
+    const row = await db.prepare(
+      "INSERT INTO materials(title,body_html,body_text,source,created_at,updated_at,created_by) VALUES(?,?,?,?,?,?,?) RETURNING id",
+    ).bind(String(m.title ?? ""), sanitizeHtml(m.body_html || ""), String(m.body_text ?? ""),
+      String(m.source ?? input.source_ref ?? ""), now(), now(), actor).first<any>();
+    input.material_id = row.id;
+  }
+  // 内联小题：逐题建题，目录/材料/状态默认随组
+  const createdWarnings: string[] = [];
+  if (input.children?.length) {
+    for (const child of input.children) {
+      const r = await createQuestionCore(db, {
+        status: input.status, catalog_node_id: input.catalog_node_id,
+        material_id: input.material_id, source_ref: input.source_ref, ...child,
+      }, actor);
+      if (r.error) return { error: `小题录入失败：${r.error}`, status: r.status || 400 };
+      input.child_ids.push(r.question.id);
+      createdWarnings.push(...(r.warnings || []));
+    }
+  }
   const err = await validateChildren(db, input.child_ids);
-  if (err) return c.json({ error: err }, 400);
+  if (err) return { error: err, status: 400 };
   const code = await nextGroupCode(db);
   const ts = now();
   const row = await db.prepare(
     `INSERT INTO question_groups(code,title,stem_html,stem_text,material_id,catalog_node_id,status,version,source_type,source_ref,extra_json,created_by,created_at,updated_at)
      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
-  ).bind(code, input.title, input.stem_text ? `<p>${esc(input.stem_text)}</p>` : "", input.stem_text,
-    input.material_id, input.catalog_node_id, input.status, 1, "手动组装", input.source_ref,
+  ).bind(code, input.title, input.stem_html || (input.stem_text ? `<p>${esc(input.stem_text)}</p>` : ""), input.stem_text,
+    input.material_id, input.catalog_node_id, input.status, 1, input.source_type || "手动组装", input.source_ref,
     input.difficulty_override != null ? JSON.stringify({ difficulty_override: input.difficulty_override }) : null,
-    actorOf(c.get("auth")), ts, ts).first<any>();
+    actor, ts, ts).first<any>();
   await syncChildren(db, row.id, input.child_ids);
-  const warnings = await syncGroupTags(db, row.id, input.tags);
+  const warnings = [...createdWarnings, ...(await syncGroupTags(db, row.id, input.tags))];
   if (input.status === "published") {
     // 组已发布但子题仍待审时，只转正组标签与已发布子题的词，不提前转正待审子题的词
     const pubKids = ((await db.prepare(`SELECT id FROM questions WHERE id IN (${input.child_ids.map(() => "?").join(",")}) AND status='published' AND deleted_at IS NULL`).bind(...input.child_ids).all()).results as any[]).map((r) => r.id);
     await publishVocabForQuestions(db, pubKids, [row.id]);
   }
-  await auditGroup(db, row.id, "create", { code, child_ids: input.child_ids }, actorOf(c.get("auth")));
+  await auditGroup(db, row.id, "create", { code, child_ids: input.child_ids }, actor);
   const [group] = await loadGroups(db, { ids: [row.id], manage: true });
-  return c.json({ group, warnings }, 201);
+  return { group, warnings, child_ids: input.child_ids, material_id: input.material_id };
+}
+
+export async function createGroup(c: Ctx) {
+  const r = await createGroupCore(c.env.DB, await c.req.json().catch(() => ({})), actorOf(c.get("auth")));
+  if (r.error) return c.json({ error: r.error }, (r.status || 400) as any);
+  return c.json({ group: r.group, warnings: r.warnings }, 201);
 }
 
 /** PUT /api/groups/:id 编辑复合题（主题干/状态/目录/标签/小题顺序；材料只读） */
@@ -222,10 +255,10 @@ export async function updateGroup(c: Ctx) {
   }
   await db.prepare(
     "UPDATE question_groups SET title=?,stem_html=?,stem_text=?,catalog_node_id=?,status=?,source_ref=?,extra_json=?,version=version+1,updated_at=? WHERE id=?",
-  ).bind(input.title, input.stem_text ? `<p>${esc(input.stem_text)}</p>` : "", input.stem_text,
+  ).bind(input.title, input.stem_html || (input.stem_text ? `<p>${esc(input.stem_text)}</p>` : ""), input.stem_text,
     input.catalog_node_id, input.status, input.source_ref, extraJson, now(), id).run();
   if (body.child_ids != null) await syncChildren(db, id, input.child_ids);
-  // 状态同步（2026-12-18 定）：改组（主题干）状态时同步全部子题；改子题状态不反向改组（manage.ts 不触组）。
+  // 状态同步（owner 2026-12-18 定）：改组（主题干）状态时同步全部子题；改子题状态不反向改组（manage.ts 不触组）。
   let cascaded: number[] = [];
   if (old.status !== input.status) {
     const kids = (await db.prepare(
@@ -253,7 +286,7 @@ export async function updateGroup(c: Ctx) {
   return c.json({ group, warnings });
 }
 
-/** DELETE /api/groups/:id 软删除整组及小题。复合题始终为一体（2026-12-18 定），无解散操作，mode=dissolve 直接拒绝。 */
+/** DELETE /api/groups/:id 软删除整组及小题。复合题始终为一体（owner 2026-12-18 定），无解散操作，mode=dissolve 直接拒绝。 */
 export async function deleteGroup(c: Ctx) {
   const db = c.env.DB;
   const id = +c.req.param("id")!;
