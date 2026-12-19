@@ -1,0 +1,13 @@
+{
+  "name": "chinese-question-bank",
+  "version": "1.0.0",
+  "private": true,
+  "description": "私有语文题库：Cloudflare Workers + D1 + R2 + Muse 录题 Skill",
+  "license": "MIT",
+  "scripts": {
+    "setup": "bash scripts/setup.sh"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

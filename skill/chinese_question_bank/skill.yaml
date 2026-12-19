@@ -1,0 +1,8 @@
+name: chinese_question_bank
+title: Chinese Question Bank
+description: 私有语文题库的录题系统协议与组卷规范，录入新题、维护知识点与标签词表、选题组卷、导出学生版与教师版试卷、开发与生产双库部署与备份时先读本协议并按其执行。
+category: Learning and customization
+include_in_prompt: true
+skill_improvement:
+  managed: true
+  status: active

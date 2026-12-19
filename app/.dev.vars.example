@@ -1,0 +1,4 @@
+# 本地开发示例：复制为 .dev.vars 后改成自己的本地密码（.dev.vars 已被 .gitignore 忽略，切勿提交）。
+# 生产环境不要用这个文件：请在 Cloudflare 控制台把 LOGIN_PASSWORD 设置为 Secret 类型，
+# 或运行 `wrangler secret put LOGIN_PASSWORD`。普通「变量」会在部署时被覆盖。
+LOGIN_PASSWORD=change-me-local-only

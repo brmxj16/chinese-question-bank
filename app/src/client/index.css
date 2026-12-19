@@ -1,0 +1,78 @@
+@import "tailwindcss";
+
+/* 管理后台令牌：白底 + 雾灰工作区 + 教学蓝主色，朱砂仅作批改式强调。
+   题干保留宋体（试卷质感），界面无衬线（工具效率）。 */
+@theme {
+  --color-ink: #1f2937;
+  --color-ink-deep: #1450b4;
+  --color-primary: #1677ff;
+  --color-primary-hover: #4096ff;
+  --color-primary-soft: #e6f0ff;
+  --color-celadon: #1677ff;
+  --color-celadon-soft: #e6f0ff;
+  --color-cinnabar: #cf3a2b;
+  --color-paper: #f0f2f5;
+  --color-line: #e3e7ee;
+  --color-muted: #6b7686;
+  --font-song: "Songti SC", "STSong", "SimSun", serif;
+  --font-ui: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+/* 字体规范（统一）：界面文字无衬线 13px/400（强调 500-600）；标签 12px；
+   题干/选项/材料/答案宋体 14px/行高 24。按钮与表单控件继承界面字体。 */
+button, input, select, textarea { font-family: inherit; }
+
+/* 加点字：Word 着重号在网页端用 text-emphasis 还原，材料/题干/选项共用。 */
+.emphasis-dot {
+  -webkit-text-emphasis: filled dot;
+  text-emphasis: filled dot;
+  -webkit-text-emphasis-position: under right;
+  text-emphasis-position: under right;
+}
+
+/* 题干/材料富文本：保留录题换行（分项（1）（2）（3）每项一行），HTML 内 \n 不折叠。 */
+.rich-text { white-space: pre-line; }
+
+/* 标点填空占位：方框 □ 显形，不用空格（2026-12-18 定）。 */
+.punct-blank { color: #b45309; font-weight: 600; padding: 0 1px; }
+
+body {
+  font-family: var(--font-ui);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-size: 14px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: #c9d1dd; border-radius: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+
+@keyframes drawer-in {
+  from { transform: translateX(24px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+.drawer-in { animation: drawer-in 0.18s ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
+
+/* 古诗/韵文材料居中（2026-12-18 定）：录题 body_html 用 poem-center 包裹，
+   诗题/作者/诗句居中；普通散文材料左对齐不加此类。 */
+.poem-center, .poem-center p { text-align: center; }
+
+.build-20261218-pagination{--build-marker:202612180553}
+.build-20261218-pagination-summary{--build-marker:202612180610}
+
+/* 2026-12-18 prod sync 0437 */
+.difficulty-basic,.difficulty-medium,.difficulty-hard,.difficulty-expert{letter-spacing:.02em}
+
+.build-20261218-catalog-summary-prod{--build-marker:202612180626}
+.build-20261218-recycle-vocab{--build-marker:202612181720}
+.build-20261218-review-fix{--build-marker:202612181740}
+.build-20261218-recycle-vocab-prod{--build-marker:202612181753}

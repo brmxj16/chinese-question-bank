@@ -1,0 +1,31 @@
+{
+  // 语文题库（React + Hono + Vite，Cloudflare Workers + D1 + R2）
+  // 单环境模板：首次部署运行 `npm run setup`（../scripts/setup.sh），
+  // 脚本会创建 D1/R2 并把 database_id 占位符 __D1_DATABASE_ID__ 回填为真实 ID。
+  // 登录密码 LOGIN_PASSWORD 必须设置为 Worker Secret（控制台 Secret 类型，
+  // 或 `wrangler secret put LOGIN_PASSWORD`），不要写进本文件或普通变量：
+  // 普通变量会在部署时被覆盖，Secret 不会。
+  "name": "chinese-question-bank",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2025-06-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+  "observability": { "enabled": true },
+  // 每月 1 日 03:00 UTC 清理回收站中删除超过 7 天的数据
+  "triggers": { "crons": ["0 3 1 * *"] },
+  "vars": { "ENV_NAME": "prod" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "chinese-question-bank",
+      "database_id": "__D1_DATABASE_ID__"
+    }
+  ],
+  "r2_buckets": [
+    { "binding": "BUCKET", "bucket_name": "chinese-question-bank" }
+  ]
+}

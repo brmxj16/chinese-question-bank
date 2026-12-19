@@ -1,0 +1,47 @@
+# 依赖与构建产物
+node_modules/
+dist/
+build/
+.next/
+.vite/
+*.tsbuildinfo
+
+# Cloudflare / wrangler 本地状态
+.wrangler/
+.cloudflare/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+wrangler.toml.bak
+
+# 环境变量与密钥（绝不进仓库）
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+*secret*.json
+
+# 本地备份与导入材料（含题目全文/答案，绝不进仓库）
+backups/
+imports/
+*.snapshot.json
+*-audit*.json
+
+# 本地数据与日志
+*.sqlite
+*.sqlite3
+*.db
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+
+# 编辑器与系统
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*~
