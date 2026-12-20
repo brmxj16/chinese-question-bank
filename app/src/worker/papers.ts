@@ -7,7 +7,7 @@ import { qtypeLabel } from "../shared/qtype";
 
 type Ctx = Context<AppEnv>;
 
-async function auditPaper(db: D1Database, paperId: number, action: string, detail: any, actor = "owner") {
+async function auditPaper(db: D1Database, paperId: number, action: string, detail: any, actor = "站长") {
   await db
     .prepare("INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('paper',?,?,?,?,?)")
     .bind(paperId, action, JSON.stringify(detail), actor, now())
@@ -47,7 +47,7 @@ async function insertItems(db: D1Database, paperId: number, items: any[]) {
   const groupById = new Map(groups.map((g) => [g.id, g]));
   const singleIds = [...new Set(items.filter((i) => !(i.kind === "group" || i.group_id)).map((i) => +i.question_id).filter(Boolean))];
   const rows = singleIds.length
-    ? ((await db.prepare(`SELECT * FROM questions WHERE id IN (${singleIds.map(() => "?").join(",")}) AND deleted_at IS NULL`).bind(...singleIds).all()).results as any[])
+    ? ((await db.prepare("SELECT * FROM questions WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL").bind(JSON.stringify(singleIds)).all()).results as any[])
     : [];
   const full = await questionsWithOptions(db, rows, { publishedVocabOnly: true });
   const byId = Object.fromEntries(full.map((r) => [r.id, r]));

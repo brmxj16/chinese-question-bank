@@ -1,4 +1,4 @@
-// 题目管理（owner手动纠错入口）：增删改查。批量录题仍由 Muse 对话完成。
+// 题目管理（站长手动纠错入口）：增删改查。批量录题仍由 Muse 对话完成。
 // 删除为软删除（deleted_at），编号永不复用；已入试卷的题目靠 paper_items 快照不受影响。
 import type { Context } from "hono";
 import type { AppEnv, Env } from "./types";
@@ -16,7 +16,7 @@ async function tableColumns(db: D1Database, table: string): Promise<Set<string>>
   return new Set(rows.map((r) => r.name));
 }
 
-async function audit(db: D1Database, entityId: number, action: string, detail: any, actor = "owner") {
+async function audit(db: D1Database, entityId: number, action: string, detail: any, actor = "站长") {
   await db
     .prepare("INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('question',?,?,?,?,?)")
     .bind(entityId, action, JSON.stringify(detail), actor, now())
@@ -373,7 +373,7 @@ function parseIdList(v: any): number[] | null {
 }
 
 /**
- * POST /api/questions/batch-publish 题目管理批量发布（owner 2026-12-18 要求）。
+ * POST /api/questions/batch-publish 题目管理批量发布（站长 2026-12-18 要求）。
  * 入参 { question_ids, group_ids }（各自去重校验）：
  * - 单题/子题 draft/retired → published（version+1、audit batch_publish）；已发布跳过。
  * - 复合题组 → published 且级联全部子题 published（组状态同步规则）；
@@ -398,21 +398,21 @@ export async function batchPublish(c: Ctx) {
     const has = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='question_groups'").first().catch(() => null);
     if (!has) return c.json({ error: "复合题结构尚未迁移" }, 400);
     groups = (await db.prepare(
-      `SELECT id,code,status FROM question_groups WHERE id IN (${groupIds.map(() => "?").join(",")}) AND deleted_at IS NULL`,
-    ).bind(...groupIds).all()).results as any[];
+      `SELECT id,code,status FROM question_groups WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL`,
+    ).bind(JSON.stringify(groupIds)).all()).results as any[];
     if (groups.length) {
       groupChildren = (await db.prepare(
         `SELECT i.group_id,q.id,q.code,q.status FROM question_group_items i JOIN questions q ON q.id=i.question_id
-         WHERE i.group_id IN (${groups.map(() => "?").join(",")}) AND q.deleted_at IS NULL ORDER BY i.group_id,i.sort_order`,
-      ).bind(...groups.map((g) => g.id)).all()).results as any[];
+         WHERE i.group_id IN (SELECT value FROM json_each(?)) AND q.deleted_at IS NULL ORDER BY i.group_id,i.sort_order`,
+      ).bind(JSON.stringify(groups.map((g) => g.id))).all()).results as any[];
     }
   }
   // 直选题目
   let direct: any[] = [];
   if (questionIds.length) {
     direct = (await db.prepare(
-      `SELECT id,code,status FROM questions WHERE id IN (${questionIds.map(() => "?").join(",")}) AND deleted_at IS NULL`,
-    ).bind(...questionIds).all()).results as any[];
+      `SELECT id,code,status FROM questions WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL`,
+    ).bind(JSON.stringify(questionIds)).all()).results as any[];
   }
 
   const groupById = new Map(groups.map((g) => [g.id, g]));
@@ -438,8 +438,8 @@ export async function batchPublish(c: Ctx) {
   if (toPublish.size) {
     const ids = [...toPublish.keys()];
     stmts.push(db.prepare(
-      `UPDATE questions SET status='published',version=version+1,updated_at=? WHERE id IN (${ids.map(() => "?").join(",")}) AND status<>'published' AND deleted_at IS NULL`,
-    ).bind(ts, ...ids));
+      `UPDATE questions SET status='published',version=version+1,updated_at=? WHERE id IN (SELECT value FROM json_each(?)) AND status<>'published' AND deleted_at IS NULL`,
+    ).bind(ts, JSON.stringify(ids)));
     for (const [id, v] of toPublish) {
       stmts.push(db.prepare(
         "INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('question',?,'batch_publish',?,?,?)",
@@ -449,8 +449,8 @@ export async function batchPublish(c: Ctx) {
   if (groupsToPublish.length) {
     const ids = groupsToPublish.map((g) => g.id);
     stmts.push(db.prepare(
-      `UPDATE question_groups SET status='published',version=version+1,updated_at=? WHERE id IN (${ids.map(() => "?").join(",")}) AND status<>'published' AND deleted_at IS NULL`,
-    ).bind(ts, ...ids));
+      `UPDATE question_groups SET status='published',version=version+1,updated_at=? WHERE id IN (SELECT value FROM json_each(?)) AND status<>'published' AND deleted_at IS NULL`,
+    ).bind(ts, JSON.stringify(ids)));
   }
   for (const g of groups) {
     const changedKids = groupChildren.filter((q) => q.group_id === g.id && toPublish.has(q.id)).map((q) => q.id);
@@ -460,7 +460,7 @@ export async function batchPublish(c: Ctx) {
     ).bind(g.id, JSON.stringify({ code: g.code, from: g.status, to: "published", cascaded_child_ids: changedKids }), actorOf(c.get("auth")), ts));
   }
   if (stmts.length) await db.batch(stmts);
-  // 发布同步关联待发布知识点/标签（owner 2026-12-18 定）
+  // 发布同步关联待发布知识点/标签（站长 2026-12-18 定）
   // 已发布题被再次勾选发布时，其关联待发布词也应转正（题目本身计跳过）
   const vocabQids = [...new Set([...toPublish.keys(),
     ...direct.filter((q) => q.status === "published").map((q) => q.id),
@@ -482,7 +482,7 @@ export async function batchPublish(c: Ctx) {
 }
 
 /**
- * GET /api/recycle 回收站（owner 2026-12-18 定）：软删单题 + 软删复合题整组（含子题）。
+ * GET /api/recycle 回收站（站长 2026-12-18 定）：软删单题 + 软删复合题整组（含子题）。
  * 恢复口径：清 deleted_at，状态恢复删除前原状态（软删不改 status）；编号不复用；
  * 单独删除的子题已移出复合题，恢复为单题；整组恢复连带恢复组内被删子题。
  * 每月 cron 清理删除超过 7 天的数据（cleanup.ts），回收站只保留近一周可恢复窗口。
@@ -530,20 +530,18 @@ export async function listRecycle(c: Ctx) {
   const allQids = [...singles.map((q) => q.id), ...groups.flatMap((g) => g.children.map((q: any) => q.id))];
   const kpMap = new Map<number, Set<number>>(); const tagMap = new Map<number, Set<string>>();
   if (allQids.length && (kpId || tagName)) {
-    const ph = allQids.map(() => "?").join(",");
-    for (const r of (await db.prepare(`SELECT question_id,knowledge_id FROM question_knowledge WHERE question_id IN (${ph})`).bind(...allQids).all().catch(() => ({ results: [] }))).results as any[]) {
+    for (const r of (await db.prepare("SELECT question_id,knowledge_id FROM question_knowledge WHERE question_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(allQids)).all().catch(() => ({ results: [] }))).results as any[]) {
       if (!kpMap.has(r.question_id)) kpMap.set(r.question_id, new Set());
       kpMap.get(r.question_id)!.add(r.knowledge_id);
     }
-    for (const r of (await db.prepare(`SELECT qt.question_id,t.name FROM question_tags qt JOIN tags t ON t.id=qt.tag_id WHERE qt.question_id IN (${ph})`).bind(...allQids).all().catch(() => ({ results: [] }))).results as any[]) {
+    for (const r of (await db.prepare("SELECT qt.question_id,t.name FROM question_tags qt JOIN tags t ON t.id=qt.tag_id WHERE qt.question_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(allQids)).all().catch(() => ({ results: [] }))).results as any[]) {
       if (!tagMap.has(r.question_id)) tagMap.set(r.question_id, new Set());
       tagMap.get(r.question_id)!.add(r.name);
     }
   }
   const groupTagMap = new Map<number, Set<string>>();
   if (groups.length && tagName) {
-    const ph = groups.map(() => "?").join(",");
-    for (const r of (await db.prepare(`SELECT gt.group_id,t.name FROM question_group_tags gt JOIN tags t ON t.id=gt.tag_id WHERE gt.group_id IN (${ph})`).bind(...groups.map((g) => g.id)).all().catch(() => ({ results: [] }))).results as any[]) {
+    for (const r of (await db.prepare("SELECT gt.group_id,t.name FROM question_group_tags gt JOIN tags t ON t.id=gt.tag_id WHERE gt.group_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(groups.map((g) => g.id))).all().catch(() => ({ results: [] }))).results as any[]) {
       if (!groupTagMap.has(r.group_id)) groupTagMap.set(r.group_id, new Set());
       groupTagMap.get(r.group_id)!.add(r.name);
     }
@@ -600,8 +598,7 @@ export async function restoreGroup(c: Ctx) {
     db.prepare("UPDATE question_groups SET deleted_at=NULL,updated_at=? WHERE id=? AND deleted_at IS NOT NULL").bind(ts, id),
   ];
   if (kids.length) {
-    const ph = kids.map(() => "?").join(",");
-    stmts.push(db.prepare(`UPDATE questions SET deleted_at=NULL,updated_at=? WHERE id IN (${ph}) AND deleted_at IS NOT NULL`).bind(ts, ...kids.map((k) => k.id)));
+    stmts.push(db.prepare("UPDATE questions SET deleted_at=NULL,updated_at=? WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NOT NULL").bind(ts, JSON.stringify(kids.map((k) => k.id))));
   }
   await db.batch(stmts);
   await db.prepare("INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('question_group',?,'restore',?,?,?)")

@@ -28,8 +28,8 @@ export async function getBasket(c: Ctx) {
     const mr = (await db.prepare(
       `SELECT gi.question_id,gi.group_id,g.code AS group_code,g.title AS group_title
        FROM question_group_items gi JOIN question_groups g ON g.id=gi.group_id AND g.deleted_at IS NULL
-       WHERE gi.question_id IN (${qids.map(() => "?").join(",")})`,
-    ).bind(...qids).all()).results as any[];
+       WHERE gi.question_id IN (SELECT value FROM json_each(?))`,
+    ).bind(JSON.stringify(qids)).all()).results as any[];
     membership = Object.fromEntries(mr.map((x) => [x.question_id, x]));
   }
   const items = rows.map((r) => r.group_id

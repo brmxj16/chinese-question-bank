@@ -10,7 +10,7 @@ import { actorOf, now } from "./types";
 type Ctx = Context<AppEnv>;
 
 /**
- * 发布题目时同步发布关联的待发布知识点/标签（2026-12-18 定）：
+ * 发布题目时同步发布关联的待发布知识点/标签（站长 2026-12-18 定）：
  * Muse 录题新建词先标 draft，题目发布（单题/批量/组级联）时关联 draft 词转 published。
  * tags.status 列迁移 004 前不存在时静默跳过标签部分。
  */
@@ -20,24 +20,22 @@ export async function publishVocabForQuestions(db: D1Database, questionIds: numb
   if (!qids.length && !gids.length) return { knowledge: 0, tags: 0 };
   let knowledge = 0, tags = 0;
   if (qids.length) {
-    const ph = qids.map(() => "?").join(",");
     const r = await db.prepare(
       `UPDATE knowledge_points SET status='published',updated_at=? WHERE status='draft'
-       AND id IN (SELECT knowledge_id FROM question_knowledge WHERE question_id IN (${ph}))`,
-    ).bind(now(), ...qids).run().catch(() => null);
+       AND id IN (SELECT knowledge_id FROM question_knowledge WHERE question_id IN (SELECT value FROM json_each(?)))`,
+    ).bind(now(), JSON.stringify(qids)).run().catch(() => null);
     knowledge += r?.meta?.changes ?? 0;
     const r2 = await db.prepare(
       `UPDATE tags SET status='published' WHERE status='draft'
-       AND id IN (SELECT tag_id FROM question_tags WHERE question_id IN (${ph}))`,
-    ).bind(...qids).run().catch(() => null);
+       AND id IN (SELECT tag_id FROM question_tags WHERE question_id IN (SELECT value FROM json_each(?)))`,
+    ).bind(JSON.stringify(qids)).run().catch(() => null);
     tags += r2?.meta?.changes ?? 0;
   }
   if (gids.length) {
-    const ph = gids.map(() => "?").join(",");
     const r = await db.prepare(
       `UPDATE tags SET status='published' WHERE status='draft'
-       AND id IN (SELECT tag_id FROM question_group_tags WHERE group_id IN (${ph}))`,
-    ).bind(...gids).run().catch(() => null);
+       AND id IN (SELECT tag_id FROM question_group_tags WHERE group_id IN (SELECT value FROM json_each(?)))`,
+    ).bind(JSON.stringify(gids)).run().catch(() => null);
     tags += r?.meta?.changes ?? 0;
   }
   return { knowledge, tags };
@@ -179,7 +177,7 @@ export async function createTag(c: Ctx) {
       409,
     );
   }
-  // 新建标签先标 draft（未发布），随关联题目发布同步转 published（2026-12-18 定）
+  // 新建标签先标 draft（未发布），随关联题目发布同步转 published（站长 2026-12-18 定）
   const row = await db
     .prepare("INSERT INTO tags(name,status,created_at) VALUES(?,'draft',?) RETURNING id")
     .bind(name, now())

@@ -23,7 +23,7 @@ export async function loadGroups(db: D1Database, opts: { ids?: number[]; manage?
   const where = ["g.deleted_at IS NULL"];
   const bind: any[] = [];
   if (!opts.manage) where.push("g.status='published'");
-  if (opts.ids?.length) { where.push(`g.id IN (${opts.ids.map(() => "?").join(",")})`); bind.push(...opts.ids); }
+  if (opts.ids?.length) { where.push("g.id IN (SELECT value FROM json_each(?))"); bind.push(JSON.stringify(opts.ids)); }
   let sectionNames: Record<number, string> = {};
   try {
     const sr = (await db.prepare("SELECT id,name FROM sections").all()).results as any[];
@@ -34,18 +34,17 @@ export async function loadGroups(db: D1Database, opts: { ids?: number[]; manage?
   ).bind(...bind).all()).results as any[];
   if (!groups.length) return [];
   const gids = groups.map((g) => g.id);
-  const ph = gids.map(() => "?").join(",");
   const items = await queryIn(db, "SELECT * FROM question_group_items WHERE group_id IN ({ph}) ORDER BY group_id,sort_order", gids);
   const qids = [...new Set(items.map((i) => i.question_id))];
   let children: any[] = [];
   if (qids.length) {
-    const rows = (await db.prepare(
+    const rows = await queryIn(db,
       `SELECT q.*, c.name AS catalog_name,
         (SELECT COUNT(*) FROM usage_records u WHERE u.question_id=q.id) AS used_count,
         (SELECT MAX(u.used_at) FROM usage_records u WHERE u.question_id=q.id) AS last_used
        FROM questions q LEFT JOIN catalog_nodes c ON c.id=q.catalog_node_id
-       WHERE q.id IN (${qids.map(() => "?").join(",")}) AND q.deleted_at IS NULL ${opts.manage ? "" : "AND q.status='published'"}`,
-    ).bind(...qids).all()).results as any[];
+       WHERE q.id IN ({ph}) AND q.deleted_at IS NULL ${opts.manage ? "" : "AND q.status='published'"}`,
+      qids);
     children = await questionsWithOptions(db, rows, { publishedVocabOnly: !opts.manage });
   }
   const childById = new Map(children.map((q) => [q.id, q]));
@@ -53,11 +52,11 @@ export async function loadGroups(db: D1Database, opts: { ids?: number[]; manage?
   const materials: Record<number, any> = mats.length
     ? Object.fromEntries((await queryIn(db, "SELECT id,title,body_html,body_text,source FROM materials WHERE id IN ({ph})", mats)).map((m) => [m.id, m]))
     : {};
-  const tagRows = (await db.prepare(
-    `SELECT gt.group_id,t.name FROM question_group_tags gt JOIN tags t ON t.id=gt.tag_id WHERE gt.group_id IN (${ph}) ${opts.manage ? "" : "AND COALESCE(t.status,'published')<>'draft'"} ORDER BY t.name`,
-  ).bind(...gids).all().catch(async () => db.prepare(
-    `SELECT gt.group_id,t.name FROM question_group_tags gt JOIN tags t ON t.id=gt.tag_id WHERE gt.group_id IN (${ph}) ORDER BY t.name`,
-  ).bind(...gids).all().catch(() => ({ results: [] })))).results as any[];
+  const tagRows = await queryIn(db,
+    `SELECT gt.group_id,t.name FROM question_group_tags gt JOIN tags t ON t.id=gt.tag_id WHERE gt.group_id IN ({ph}) ${opts.manage ? "" : "AND COALESCE(t.status,'published')<>'draft'"} ORDER BY t.name`,
+    gids).catch(() => queryIn(db,
+    "SELECT gt.group_id,t.name FROM question_group_tags gt JOIN tags t ON t.id=gt.tag_id WHERE gt.group_id IN ({ph}) ORDER BY t.name",
+    gids).catch(() => []));
   for (const g of groups) {
     g.kind = "group";
     g.material = g.material_id ? materials[g.material_id] || null : null;
@@ -75,7 +74,7 @@ export async function loadGroups(db: D1Database, opts: { ids?: number[]; manage?
     g.child_ids = g.children.map((q: any) => q.id);
     g.child_count = g.children.length;
     g.total_score = g.children.reduce((s: number, q: any) => s + (+q.default_score || 0), 0);
-    // 复合题整体难度（owner 2026-12-18 定）：默认子题难度按分值加权平均四舍五入 1-5
+    // 复合题整体难度（站长 2026-12-18 定）：默认子题难度按分值加权平均四舍五入 1-5
     // （无分值则简单平均）；extra_json.difficulty_override 手动覆盖优先，不改表结构。
     let extra: any = {};
     try { extra = g.extra_json ? JSON.parse(g.extra_json) : {}; } catch { extra = {}; }
@@ -117,7 +116,7 @@ export function groupSnapshot(g: any, score?: number) {
   };
 }
 
-async function auditGroup(db: D1Database, id: number, action: string, detail: any, actor = "owner") {
+async function auditGroup(db: D1Database, id: number, action: string, detail: any, actor = "站长") {
   await db.prepare("INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('question_group',?,?,?,?,?)")
     .bind(id, action, JSON.stringify(detail), actor, now()).run().catch(() => {});
 }
@@ -277,7 +276,7 @@ export async function updateGroup(c: Ctx) {
   ).bind(input.title, input.stem_html || (input.stem_text ? `<p>${esc(input.stem_text)}</p>` : ""), input.stem_text,
     input.catalog_node_id, input.status, input.source_ref, extraJson, now(), id).run();
   if (body.child_ids != null) await syncChildren(db, id, input.child_ids);
-  // 状态同步（owner 2026-12-18 定）：改组（主题干）状态时同步全部子题；改子题状态不反向改组（manage.ts 不触组）。
+  // 状态同步（站长 2026-12-18 定）：改组（主题干）状态时同步全部子题；改子题状态不反向改组（manage.ts 不触组）。
   let cascaded: number[] = [];
   if (old.status !== input.status) {
     const kids = (await db.prepare(
@@ -305,7 +304,7 @@ export async function updateGroup(c: Ctx) {
   return c.json({ group, warnings });
 }
 
-/** DELETE /api/groups/:id 软删除整组及小题。复合题始终为一体（owner 2026-12-18 定），无解散操作，mode=dissolve 直接拒绝。 */
+/** DELETE /api/groups/:id 软删除整组及小题。复合题始终为一体（站长 2026-12-18 定），无解散操作，mode=dissolve 直接拒绝。 */
 export async function deleteGroup(c: Ctx) {
   const db = c.env.DB;
   const id = +c.req.param("id")!;

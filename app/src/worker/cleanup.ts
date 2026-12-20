@@ -1,4 +1,4 @@
-// 回收站月清理（2026-12-18 定）：软删除可恢复，Worker cron 每月 1 次
+// 回收站月清理（站长 2026-12-18 定）：软删除可恢复，Worker cron 每月 1 次
 // 硬删 deleted_at 超过 7 天的题目/复合题及关联行；audit_log 保留，
 // paper_items 快照保留（仅把 question_id/group_id 置空断链），编号永不复用。
 import type { Env } from "./types";
@@ -23,19 +23,17 @@ export async function purgeDeleted(db: D1Database, at: Date = new Date(), bucket
   // 附件 R2 对象与材料孤儿清理的候选（硬删后复查引用再删）
   let attachmentKeys: string[] = [];
   if (qids.length) {
-    const ph = qids.map(() => "?").join(",");
-    attachmentKeys = ((await db.prepare(`SELECT r2_key FROM attachments WHERE question_id IN (${ph})`)
-      .bind(...qids).all().catch(() => ({ results: [] }))).results as any[]).map((r) => r.r2_key).filter(Boolean);
+    attachmentKeys = ((await db.prepare("SELECT r2_key FROM attachments WHERE question_id IN (SELECT value FROM json_each(?))")
+      .bind(JSON.stringify(qids)).all().catch(() => ({ results: [] }))).results as any[]).map((r) => r.r2_key).filter(Boolean);
   }
   const materialIds = [...new Set([...questions, ...groups].map((x) => x.material_id).filter(Boolean))];
   // 存活复合题因小题被硬删需重新编号
   let affectedGroupIds: number[] = [];
   if (qids.length) {
-    const ph = qids.map(() => "?").join(",");
     affectedGroupIds = ((await db.prepare(
       `SELECT DISTINCT i.group_id FROM question_group_items i JOIN question_groups g ON g.id=i.group_id
-       WHERE i.question_id IN (${ph}) AND g.deleted_at IS NULL`,
-    ).bind(...qids).all().catch(() => ({ results: [] }))).results as any[]).map((r) => r.group_id);
+       WHERE i.question_id IN (SELECT value FROM json_each(?)) AND g.deleted_at IS NULL`,
+    ).bind(JSON.stringify(qids)).all().catch(() => ({ results: [] }))).results as any[]).map((r) => r.group_id);
   }
 
   const stmts: D1PreparedStatement[] = [];
@@ -84,12 +82,11 @@ export async function purgeDeleted(db: D1Database, at: Date = new Date(), bucket
   }
   // 材料孤儿：仅删本次硬删引用过、且已无任何题目/组引用的材料
   if (materialIds.length) {
-    const ph = materialIds.map(() => "?").join(",");
     await db.prepare(
-      `DELETE FROM materials WHERE id IN (${ph})
+      `DELETE FROM materials WHERE id IN (SELECT value FROM json_each(?))
        AND NOT EXISTS(SELECT 1 FROM questions WHERE material_id=materials.id)
        AND NOT EXISTS(SELECT 1 FROM question_groups WHERE material_id=materials.id)`,
-    ).bind(...materialIds).run().catch(() => {});
+    ).bind(JSON.stringify(materialIds)).run().catch(() => {});
   }
   // 附件 R2 对象（DB 行已删，对象删除失败仅日志，不回滚）
   if (bucket && attachmentKeys.length) {
