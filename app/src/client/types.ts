@@ -33,6 +33,17 @@ export interface Meta {
   stats?: { questions: number; papers: number; basket: number; materials: number; groups?: number; group_children?: number; units?: number };
 }
 export interface Attachment { id: number; file_name?: string; mime_type?: string }
+/** 个人信息（站长 2026-12-20 定）：浏览/管理默认选中配置的科目/年级/册别 */
+export interface Profile {
+  name: string;
+  grade: string;
+  subject: string;
+  semester_mode: "auto" | "上册" | "下册";
+  semester: "上册" | "下册";
+  auto_semester: "上册" | "下册";
+  configured: boolean;
+  updated_at: string | null;
+}
 export interface Option {
   id: number;
   label: string;

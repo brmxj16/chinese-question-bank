@@ -1,9 +1,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { BasketItem, CatalogNode, Meta, Paper, Question, QuestionGroup, QuestionUnit } from "./types";
+import type { BasketItem, CatalogNode, Meta, Paper, Profile, Question, QuestionGroup, QuestionUnit } from "./types";
 import {
   addPaperItems, createBackup, createKnowledge, createTag, fetchBackup, fetchBasket, fetchMeta, fetchPapers,
-  fetchQuestions, removePaper, saveBasket, type BackupStatus,
+  fetchProfile, fetchQuestions, removePaper, saveBasket, type BackupStatus,
 } from "./api";
 import QuestionCard, { CompositeCard } from "./components/QuestionCard";
 import BasketPanel from "./components/BasketPanel";
@@ -11,6 +11,7 @@ import PapersPanel from "./components/PapersPanel";
 import QuestionManage from "./components/QuestionManage";
 import ApiKeysPanel from "./components/ApiKeysPanel";
 import FilterPanel from "./components/FilterPanel";
+import ProfilePanel, { resolveProfileBook } from "./components/ProfilePanel";
 import Pagination, { usePagination } from "./components/Pagination";
 import { Button, Card, IconButton, IconLink, Input, Select, Tag } from "./components/ui";
 import { Icon } from "./components/icons";
@@ -112,6 +113,11 @@ export default function App() {
   const [newKpName, setNewKpName] = useState("");
   const [newKpDomain, setNewKpDomain] = useState("");
   const [newTagName, setNewTagName] = useState("");
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [profileVersion, setProfileVersion] = useState(0); // 保存个人信息后递增，管理页据此重新默认选中
+  // 个人信息默认选中（科目/年级无目录节点时仅 chips 高亮展示）；手动改筛选即清除，以手动为准
+  const [profileDefault, setProfileDefault] = useState<{ subject: string; grade: string } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 分页：筛选后题目单元（复合题整组算 1 单元）；筛选/搜索/目录/册别变化回到第 1 页
   const browsePagination = usePagination(totalUnits, JSON.stringify(filters) + "|" + bookId + "|" + onlyMatched);
@@ -138,12 +144,24 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [m, b] = await Promise.all([fetchMeta(), fetchBasket()]);
+        const [m, b, pf] = await Promise.all([fetchMeta(), fetchBasket(), fetchProfile().catch(() => null)]);
         setMeta(m);
+        const prof = pf?.profile ?? null;
+        setProfile(prof);
         setBasket(b.items.map((i) => ({ ...i, kind: i.kind || (i.group_id ? "group" : "single"), section: i.section || (i.group_id ? "阅读题" : "题目") })));
         const vols = m.catalog.filter((n) => n.node_type === "volume");
-        if (vols.length) setBookId(String(vols[0].id));
-        await Promise.all([loadQuestions(emptyFilters, 1), loadPapers()]);
+        // 首次进入默认选中个人信息配置的科目/年级/册别（站长 2026-12-20 定）；未配置保持现有默认
+        const def = resolveProfileBook(m.catalog, prof);
+        if (prof?.configured) setProfileDefault({ subject: prof.subject, grade: prof.grade });
+        if (def) {
+          setBookId(def.bookId);
+          const f = { ...emptyFilters, catalog: def.bookId };
+          setFilters(f);
+          await Promise.all([loadQuestions(f, 1), loadPapers()]);
+        } else {
+          if (vols.length) setBookId(String(vols[0].id));
+          await Promise.all([loadQuestions(emptyFilters, 1), loadPapers()]);
+        }
       } catch (e) {
         setError("加载失败：" + (e as Error).message);
       } finally { setLoading(false); }
@@ -164,10 +182,25 @@ export default function App() {
   }, [view, backup]);
 
   const applyFilters = (f: Filters, immediate = false) => {
+    setProfileDefault(null); // 手动改筛选后以手动为准，不被个人信息覆盖回跳
     setFilters(f);
     if (timer.current) clearTimeout(timer.current);
     const run = () => loadQuestions(f, 1).catch((e) => setError("筛选失败：" + e.message));
     if (immediate) run(); else timer.current = setTimeout(run, 250);
+  };
+  const onProfileSaved = (prof: Profile) => {
+    setProfile(prof);
+    setProfileOpen(false);
+    setProfileVersion((v) => v + 1);
+    const def = resolveProfileBook(catalog, prof);
+    if (def) {
+      setBookId(def.bookId);
+      applyFilters({ ...emptyFilters, catalog: def.bookId }, true);
+    } else if (prof.configured) {
+      applyFilters(emptyFilters, true);
+    }
+    if (prof.configured) setProfileDefault({ subject: prof.subject, grade: prof.grade });
+    setNotice(`个人信息已保存：${prof.name ? prof.name + "，" : ""}${prof.subject}${prof.grade}${prof.semester}，浏览/管理已按此默认选中。`);
   };
   const go = (v: View) => {
     setView(v); setMenuOpen(false);
@@ -312,7 +345,14 @@ export default function App() {
               <span className="pointer-events-none absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-cinnabar px-1 text-[10px] text-white">{basket.length}</span>
             )}
           </span>
-          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary font-song text-[13px] font-bold text-white" title="站长">刘</span>
+          <button type="button" onClick={() => setProfileOpen(true)} title="个人信息"
+            aria-label="个人信息"
+            className="flex cursor-pointer items-center gap-1.5 rounded-full py-0.5 pr-1 hover:bg-primary-soft">
+            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary font-song text-[13px] font-bold text-white">
+              {profile?.name ? profile.name.slice(0, 1) : <Icon name="user" size={15} />}
+            </span>
+            {profile?.name && <span className="hidden max-w-24 truncate text-[13px] sm:inline">{profile.name}</span>}
+          </button>
           <IconLink icon="logout" label="退出登录" variant="quiet" href="/logout" />
         </div>
         {/* 页签栏 */}
@@ -402,8 +442,8 @@ export default function App() {
             <section className="min-w-0">
               <FilterPanel
                 catalog={catalog}
-                activeSubject={activeSubject}
-                activeGrade={activeGrade}
+                activeSubject={activeSubject ?? (profileDefault?.subject || undefined)}
+                activeGrade={activeGrade ?? (profileDefault?.grade || undefined)}
                 onPickSubject={pickNode}
                 onPickGrade={pickNode}
                 subjectRowExtra={<>
@@ -419,7 +459,13 @@ export default function App() {
                 section={filters.section} onSection={(v) => applyFilters({ ...filters, section: v }, true)} sections={meta?.sections ?? []}
                 q={filters.q} onQ={(v) => applyFilters({ ...filters, q: v })}
                 onSearch={() => loadQuestions(filters, browsePagination.page).catch((e) => setError(e.message))}
-                onReset={() => { setOnlyCurrentBook(false); applyFilters(emptyFilters, true); }}
+                onReset={() => {
+                  setOnlyCurrentBook(false);
+                  const def = resolveProfileBook(catalog, profile);
+                  if (def) { setBookId(def.bookId); applyFilters({ ...emptyFilters, catalog: def.bookId }, true); }
+                  else applyFilters(emptyFilters, true);
+                  if (profile?.configured) setProfileDefault({ subject: profile.subject, grade: profile.grade });
+                }}
                 footer={selectedPath.length > 0 && (
                   <p className="text-[13px] text-muted">
                     当前目录：{selectedPath.map((n) => n.name).join(" / ")}
@@ -485,7 +531,7 @@ export default function App() {
         )}
 
         {view === "manage" && (
-          <QuestionManage meta={meta} notify={setNotice} fail={setError}
+          <QuestionManage meta={meta} profile={profile} profileVersion={profileVersion} notify={setNotice} fail={setError}
             onChanged={() => { refreshMeta(); loadQuestions(filters, browsePagination.page).catch(() => {}); }} />
         )}
 
@@ -646,6 +692,11 @@ export default function App() {
         )}
 
       </main>
+
+      {profileOpen && (
+        <ProfilePanel profile={profile} onClose={() => setProfileOpen(false)}
+          onSaved={onProfileSaved} fail={setError} />
+      )}
 
       {/* 选题篮抽屉 */}
       {drawer && (

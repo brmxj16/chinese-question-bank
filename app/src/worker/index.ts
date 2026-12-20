@@ -14,6 +14,7 @@ import { createGroup, updateGroup, deleteGroup, removeGroupItem } from "./groups
 import { apiDocs, createApiKey, listApiKeys, revokeApiKey, whoami } from "./apikeys";
 import { assignSection, assignTags, createCatalogNode, createMaterial, getMaterial, importPaper, recordPaperUsage, updateCatalogNode, updateMaterial, uploadAttachment } from "./ingest";
 import { createPublicLink, getGroupSource, getPublicSource, getQuestionSource, getSourceFile, revokePublicLink, uploadSourceFile, uploadSourcePreview } from "./sourcefiles";
+import { getProfile, putProfile } from "./profile";
 import { SPA_HTML } from "./spa-html";
 import { scheduledCleanup } from "./cleanup";
 
@@ -39,6 +40,8 @@ app.get("/api/api-keys", listApiKeys);
 app.post("/api/api-keys", createApiKey);
 app.post("/api/api-keys/:id/revoke", revokeApiKey);
 app.get("/api/meta", meta);
+app.get("/api/profile", getProfile);
+app.put("/api/profile", putProfile);
 app.get("/api/questions", listQuestions);
 app.post("/api/questions", createQuestion);
 app.post("/api/questions/batch-publish", batchPublish);

@@ -1,4 +1,4 @@
-import type { BasketItem, GroupInput, Meta, Paper, PaperDetail, Question, QuestionGroup, QuestionInput, QuestionUnit } from "./types";
+import type { BasketItem, GroupInput, Meta, Paper, PaperDetail, Profile, Question, QuestionGroup, QuestionInput, QuestionUnit } from "./types";
 
 async function api<T>(path: string, opt?: RequestInit): Promise<T> {
   const r = await fetch(path, opt);
@@ -24,6 +24,10 @@ const json = (method: string, body: unknown): RequestInit => ({
 });
 
 export const fetchMeta = () => api<Meta>("/api/meta");
+// 个人信息：姓名/任教年级/科目/学期模式，浏览/管理默认选中
+export const fetchProfile = () => api<{ profile: Profile }>("/api/profile");
+export const saveProfile = (input: { name: string; grade: string; subject: string; semester_mode: Profile["semester_mode"] }) =>
+  api<{ ok: boolean; profile: Profile }>("/api/profile", json("PUT", input));
 export const fetchQuestions = (params: URLSearchParams) =>
   api<{ questions: Question[]; groups: QuestionGroup[]; units: QuestionUnit[];
         matched_question_ids: number[];

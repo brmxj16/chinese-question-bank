@@ -1,11 +1,12 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { GroupInput, Meta, Question, QuestionGroup, QuestionInput, QuestionUnit } from "../types";
+import type { GroupInput, Meta, Profile, Question, QuestionGroup, QuestionInput, QuestionUnit } from "../types";
 import { batchPublish, createPublicLink, createQuestion, fetchGroupSource, fetchQuestionSource, fetchQuestionIds, fetchQuestions, fetchRecycle, removeGroup, removeGroupItem, removeQuestion, restoreGroup, restoreQuestion, revokePublicLink, updateGroup, updateQuestion, type RecycleData, type SourceInfo } from "../api";
 import { Button, Card, IconButton, Input, Select, TagList } from "./ui";
 import { Icon } from "./icons";
 import { DifficultyTag } from "./QuestionCard";
 import { MaterialBody, isDuplicateTitle } from "./material";
 import FilterPanel, { Chip } from "./FilterPanel";
+import { resolveProfileBook } from "./ProfilePanel";
 import Pagination, { paginate, usePagination } from "./Pagination";
 import { QTYPE_LABELS, qtypeLabel } from "../../shared/qtype";
 
@@ -139,8 +140,10 @@ function SourceButton({ kind, id, hasSource, notify, fail }: {
   );
 }
 
-export default function QuestionManage({ meta, onChanged, notify, fail }: {
+export default function QuestionManage({ meta, profile, profileVersion, onChanged, notify, fail }: {
   meta: Meta | null;
+  profile?: Profile | null;
+  profileVersion?: number;
   onChanged: () => void;
   notify: (msg: string) => void;
   fail: (msg: string) => void;
@@ -273,16 +276,33 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
       .map((n) => n.name).join("") || fallback || "—";
   }, [pathTo]);
 
-  // 默认落到目录中的第一册（当前册），与题库浏览的教材册口径一致
+  // 首次进入默认选中个人信息配置的科目/年级/册别（站长 2026-12-20 定）；
+  // 未配置或无对应目录节点时落到第一册。手动改筛选后以手动为准（仅进入/保存个人信息时应用一次）。
+  const appliedProfileRef = useRef<string>("");
   useEffect(() => {
-    if (!meta || bookId) return;
+    if (!meta) return;
+    const key = `${profileVersion ?? 0}|${profile?.subject ?? ""}|${profile?.grade ?? ""}|${profile?.semester ?? ""}`;
+    if (appliedProfileRef.current === key) return;
+    appliedProfileRef.current = key;
+    const def = resolveProfileBook(meta.catalog, profile ?? null);
+    if (def) {
+      setSubjectId(def.subjectId); setGradeId(def.gradeId); setBookId(def.bookId);
+      setCatalog(""); setKp("");
+      return;
+    }
+    if (profile?.configured) {
+      // 配置了但目录暂无该科目/年/册节点：不冒充默认册，chips 高亮个人信息配置，手动选科目后恢复
+      setSubjectId(""); setGradeId(""); setBookId(""); setCatalog(""); setKp("");
+      return;
+    }
+    if (bookId) return;
     const firstVolume = meta.catalog.find((n) => n.node_type === "volume");
     if (!firstVolume) return;
     const path = pathTo(firstVolume.id);
     setSubjectId(String(path.find((n) => n.node_type === "subject")?.id ?? ""));
     setGradeId(String(path.find((n) => n.node_type === "grade")?.id ?? ""));
     setBookId(String(firstVolume.id));
-  }, [meta, bookId, pathTo]);
+  }, [meta, bookId, pathTo, profile, profileVersion]);
 
   const pickSubject = (id: string) => {
     const firstGrade = (meta?.catalog ?? []).find((n) => n.node_type === "grade" && String(n.parent_id ?? "") === id);
@@ -504,8 +524,8 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
       </div>
       <FilterPanel
         catalog={meta?.catalog ?? []}
-        activeSubject={subjects.find((n) => String(n.id) === subjectId)?.name}
-        activeGrade={grades.find((n) => String(n.id) === gradeId)?.name}
+        activeSubject={subjects.find((n) => String(n.id) === subjectId)?.name ?? (profile?.configured ? profile.subject || undefined : undefined)}
+        activeGrade={(meta?.catalog ?? []).find((n) => String(n.id) === gradeId)?.name ?? (profile?.configured ? profile.grade || undefined : undefined)}
         onPickSubject={(n) => pickSubject(String(n.id))}
         onPickGrade={(n) => pickGrade(String(n.id))}
         subjectRowExtra={

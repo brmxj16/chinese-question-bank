@@ -41,6 +41,7 @@ const PATHS: Record<string, ReactNode> = {
   code: (<><path d="m8 7-5 5 5 5M16 7l5 5-5 5" /></>),
   fileText: (<><path d="M6 2.5h8L19.5 8v13.5h-13.5v-19Z" /><path d="M13.5 2.5v6h6" /><path d="M9 13h6M9 16.5h6" /></>),
   link: (<><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 1 0-6.4-6.4l-1.7 1.7" /><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 1 0 6.4 6.4l1.7-1.7" /></>),
+  user: (<><circle cx="12" cy="8" r="3.6" /><path d="M5 20.5c.8-3.4 3.6-5 7-5s6.2 1.6 7 5" /></>),
 };
 
 export type IconName = keyof typeof PATHS;
