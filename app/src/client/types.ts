@@ -75,6 +75,9 @@ export interface Question {
   group_code?: string | null;
   group_title?: string | null;
   sub_label?: string | null;
+  has_source?: boolean;
+  source_file_id?: number | null;
+  has_public_link?: boolean;
 }
 export interface QuestionGroup {
   kind: "group";
@@ -105,6 +108,9 @@ export interface QuestionGroup {
   section?: string | null;
   matched_child_ids?: number[];
   matched_count?: number;
+  has_source?: boolean;
+  source_file_id?: number | null;
+  has_public_link?: boolean;
 }
 export type QuestionUnit = Question | QuestionGroup;
 export interface GroupInput {

@@ -2,6 +2,7 @@ import type { Context } from "hono";
 import type { AppEnv, Env } from "./types";
 import { questionsWithOptions } from "./db";
 import { hasGroups, loadGroups } from "./groups";
+import { annotateHasSource } from "./sourcefiles";
 
 type Ctx = Context<AppEnv>;
 
@@ -182,6 +183,8 @@ export async function listQuestions(c: Ctx) {
       g.matched_count = g.matched_child_ids.length;
     }
   }
+  // 查看原文：每题/每组标注 has_source（按导入批次关联 source_files，json_each 批量查）
+  await annotateHasSource(db, matched, groups);
   const groupedChildIds = new Set(groups.flatMap((g) => g.child_ids));
   const singles = matched.filter((q) => !groupedChildIds.has(q.id)).map((q) => ({ ...q, kind: "single" }));
   const units = [...groups, ...singles].sort((a, b) => String(a.code).localeCompare(String(b.code)));
@@ -208,6 +211,7 @@ export async function getQuestion(c: Ctx) {
     .first<any>();
   if (!row) return c.json({ error: "题目不存在" }, 404);
   const [full] = await questionsWithOptions(c.env.DB, [row], { publishedVocabOnly: true });
+  await annotateHasSource(c.env.DB, [full]);
   return c.json({ question: full });
 }
 

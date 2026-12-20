@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GroupInput, Meta, Question, QuestionGroup, QuestionInput, QuestionUnit } from "../types";
-import { batchPublish, createQuestion, fetchQuestions, fetchRecycle, removeGroup, removeGroupItem, removeQuestion, restoreGroup, restoreQuestion, updateGroup, updateQuestion, type RecycleData } from "../api";
+import { batchPublish, createPublicLink, createQuestion, fetchGroupSource, fetchQuestionSource, fetchQuestions, fetchRecycle, removeGroup, removeGroupItem, removeQuestion, restoreGroup, restoreQuestion, revokePublicLink, updateGroup, updateQuestion, type RecycleData, type SourceInfo } from "../api";
 import { Button, Card, IconButton, Input, Select, TagList } from "./ui";
 import { Icon } from "./icons";
 import { DifficultyTag } from "./QuestionCard";
@@ -39,6 +39,102 @@ function toInput(q: Question): QuestionInput {
   };
 }
 
+/**
+ * 查看原文按钮（站长 2026-12-20 定）：操作列图标按钮 + 下拉菜单。
+ * 默认登录后查看（新标签打开，PDF 带页码时跳页）；特殊情况可复制公开链接
+ * （无则先生成再复制，免登录可看）、可撤销公开链接。无原文的题按钮置灰。
+ */
+function SourceButton({ kind, id, hasSource, notify, fail }: {
+  kind: "question" | "group"; id: number; hasSource?: boolean;
+  notify: (msg: string) => void; fail: (msg: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [info, setInfo] = useState<SourceInfo | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [pos, setPos] = useState<{ top: number; right: number }>({ top: 0, right: 0 });
+  const btnRef = useRef<HTMLSpanElement>(null);
+  const toggle = async () => {
+    if (open) { setOpen(false); return; }
+    const r = btnRef.current?.getBoundingClientRect();
+    if (r) setPos({ top: r.bottom + 4, right: Math.max(8, window.innerWidth - r.right) });
+    setOpen(true);
+    if (!info) {
+      try {
+        const d = kind === "group" ? await fetchGroupSource(id) : await fetchQuestionSource(id);
+        setInfo(d.source);
+      } catch (e) { setOpen(false); fail("原文信息加载失败：" + (e as Error).message); }
+    }
+  };
+  const view = () => {
+    if (!info) return;
+    const frag = info.page && /pdf/i.test(info.mime_type + info.file_name) ? `#page=${info.page}` : "";
+    window.open(info.view_url + frag, "_blank", "noopener");
+    setOpen(false);
+  };
+  const copyPublic = async () => {
+    if (!info || busy) return;
+    setBusy(true);
+    try {
+      const d = await createPublicLink(info.id);
+      const url = new URL(d.public_url, location.origin).href;
+      setInfo({ ...info, has_public_link: true });
+      try {
+        await navigator.clipboard.writeText(url);
+        notify("公开链接已复制（免登录可看原文，撤销前一直有效）。");
+      } catch {
+        // 剪贴板不可用时兜底展示链接供手动复制
+        prompt("复制公开链接（免登录可看原文）：", url);
+      }
+      setOpen(false);
+    } catch (e) { fail("生成公开链接失败：" + (e as Error).message); }
+    finally { setBusy(false); }
+  };
+  const revoke = async () => {
+    if (!info || busy) return;
+    if (!confirm("撤销公开链接？撤销后已发出的链接立即打不开，登录后查看不受影响。")) return;
+    setBusy(true);
+    try {
+      await revokePublicLink(info.id);
+      setInfo({ ...info, has_public_link: false });
+      notify("公开链接已撤销。");
+      setOpen(false);
+    } catch (e) { fail("撤销失败：" + (e as Error).message); }
+    finally { setBusy(false); }
+  };
+  const itemCls = "flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] hover:bg-[#f3f6f5] disabled:opacity-50 cursor-pointer";
+  return (
+    <span className="relative inline-flex" ref={btnRef}>
+      <IconButton icon="fileText" label={hasSource ? "查看原文" : "无原文（录题时未上传原卷）"}
+        aria-haspopup="menu" aria-expanded={open} disabled={!hasSource} onClick={toggle} />
+      {open && (
+        <>
+          <span className="fixed inset-0 z-10" onClick={() => setOpen(false)} aria-hidden="true" />
+          <span role="menu" aria-label="原文操作"
+            style={{ top: pos.top, right: pos.right }}
+            className="fixed z-20 block w-48 rounded-md border border-line bg-white py-1 shadow-lg">
+            {info && (
+              <span className="block truncate border-b border-line/60 px-3 py-1.5 text-xs text-muted" title={info.file_name}>
+                {info.file_name}{info.source_no ? ` · 原卷 ${info.source_no}` : ""}{info.page ? ` · 第 ${info.page} 页` : ""}
+              </span>
+            )}
+            <button type="button" role="menuitem" className={itemCls} disabled={!info} onClick={view}>
+              <Icon name="eye" size={15} />查看原文
+            </button>
+            <button type="button" role="menuitem" className={itemCls} disabled={!info || busy} onClick={copyPublic}>
+              <Icon name="link" size={15} />{info?.has_public_link ? "复制公开链接" : "生成并复制公开链接"}
+            </button>
+            {info?.has_public_link && (
+              <button type="button" role="menuitem" className={`${itemCls} text-cinnabar`} disabled={busy} onClick={revoke}>
+                <Icon name="ban" size={15} />撤销公开链接
+              </button>
+            )}
+          </span>
+        </>
+      )}
+    </span>
+  );
+}
+
 export default function QuestionManage({ meta, onChanged, notify, fail }: {
   meta: Meta | null;
   onChanged: () => void;
@@ -48,7 +144,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
   const [rows, setRows] = useState<Question[]>([]);
   const [units, setUnits] = useState<QuestionUnit[]>([]);
   const [matchStats, setMatchStats] = useState<{ matched_questions: number; matched_groups: number; matched_singles: number; units: number } | null>(null);
-  const [openGroupIds, setOpenGroupIds] = useState<Set<number>>(new Set()); // 复合题默认折叠（owner 2026-12-18 03:31 新定），仅记录展开的组
+  const [openGroupIds, setOpenGroupIds] = useState<Set<number>>(new Set()); // 复合题默认折叠（站长 2026-12-18 03:31 新定），仅记录展开的组
   const hadChildFilterRef = useRef(false);
   const [editingGroup, setEditingGroup] = useState<QuestionGroup | null>(null);
   const [groupForm, setGroupForm] = useState<GroupInput>({ title: "", stem_text: "", status: "published", catalog_node_id: null, tags: [], child_ids: [], source_ref: "", difficulty_override: null });
@@ -71,7 +167,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
   const [tagsText, setTagsText] = useState("");
   const [saving, setSaving] = useState(false);
   const [openMaterialId, setOpenMaterialId] = useState<number | null>(null);
-  // 批量发布勾选（owner 2026-12-18）：单题/子题走 question_ids，复合题整组走 group_ids
+  // 批量发布勾选（站长 2026-12-18）：单题/子题走 question_ids，复合题整组走 group_ids
   const [selQ, setSelQ] = useState<Set<number>>(new Set());
   const [selG, setSelG] = useState<Set<number>>(new Set());
   const [confirmPublish, setConfirmPublish] = useState(false);
@@ -103,7 +199,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
       setRows(d.questions);
       setUnits(d.units || d.questions);
       setMatchStats(d.stats || null);
-      // 复合题默认折叠只显组行摘要（owner 2026-12-18 03:31 新定，推翻此前默认展开）；
+      // 复合题默认折叠只显组行摘要（站长 2026-12-18 03:31 新定，推翻此前默认展开）；
       // 例外：搜索/筛选命中小题时所属组默认展开并高亮（管理搜小题编号定位展开）。
       // 目录/状态筛选不触发展开；清除子题筛选后恢复默认折叠。
       const childFilter = !!(q || qtype || diff || kp || tag);
@@ -156,7 +252,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
     return parts;
   }, [catalogById]);
 
-  // 目录显示全称精确到册别（owner 2026-12-18 定）：科目+年级+册别拼接如「语文六年级上册」；
+  // 目录显示全称精确到册别（站长 2026-12-18 定）：科目+年级+册别拼接如「语文六年级上册」；
   // 底层 catalog_node_id 仍精确到课文，筛选不变；无册别祖先时兜底现有目录名。
   const catalogFullName = useCallback((catalogId: number | null | undefined, fallback?: string) => {
     if (catalogId == null) return fallback || "—";
@@ -298,7 +394,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
     [ids[idx], ids[j]] = [ids[j], ids[idx]];
     setGroupForm({ ...groupForm, child_ids: ids });
   };
-  // 复合题始终为一体（owner 2026-12-18 定）：不提供拆分操作，只有删除整组
+  // 复合题始终为一体（站长 2026-12-18 定）：不提供拆分操作，只有删除整组
   const delGroup = async (g: QuestionGroup) => {
     if (!confirm(`删除复合题 ${g.code} 及全部 ${g.child_count} 道小题？\n软删除：编号保留、已入试卷快照保留，但题库里不再显示。`)) return;
     try {
@@ -804,6 +900,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
                       <IconButton icon={isGroupOpen(unit.id) ? "chevronUp" : "chevronDown"}
                         label={isGroupOpen(unit.id) ? "收起小题" : `展开 ${unit.child_count} 小题`}
                         aria-expanded={isGroupOpen(unit.id)} onClick={() => toggleGroupOpen(unit.id)} />
+                      <SourceButton kind="group" id={unit.id} hasSource={unit.has_source} notify={notify} fail={fail} />
                       <IconButton icon="pencil" label="编辑整组" onClick={() => openEditGroup(unit)} />
                       <IconButton icon="trash" label="删除整组" variant="danger" onClick={() => delGroup(unit)} />
                     </span>
@@ -831,6 +928,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
                         </td>
                         <td className="px-2.5 py-1.5 whitespace-nowrap">
                           <span className="flex flex-row items-center gap-1.5">
+                            <SourceButton kind="question" id={row.id} hasSource={row.has_source} notify={notify} fail={fail} />
                             <IconButton icon="pencil" label="编辑小题" onClick={() => openEdit(row)} />
                             <IconButton icon="out" label="移出整组（保留为单题）" onClick={() => removeChild(unit, row)} />
                             <IconButton icon="trash" label="删除小题" variant="danger" onClick={() => del(row)} />
@@ -866,6 +964,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
                         aria-expanded={openMaterialId === unit.id}
                         onClick={() => setOpenMaterialId(openMaterialId === unit.id ? null : unit.id)} />
                     )}
+                    <SourceButton kind="question" id={unit.id} hasSource={unit.has_source} notify={notify} fail={fail} />
                     <IconButton icon="pencil" label="编辑题目" onClick={() => openEdit(unit)} />
                     <IconButton icon="trash" label="删除题目" variant="danger" onClick={() => del(unit)} />
                   </span>

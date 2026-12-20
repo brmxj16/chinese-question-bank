@@ -1,5 +1,5 @@
 // 内联 SVG 图标（currentColor 自绘，24 网格描边风格），不引入图标库依赖。
-// 操作按钮统一用图标 + title/aria-label（2026-12-18 界面优化）。
+// 操作按钮统一用图标 + title/aria-label（站长 2026-12-18 界面优化）。
 import type { ReactNode } from "react";
 
 const PATHS: Record<string, ReactNode> = {
@@ -39,6 +39,8 @@ const PATHS: Record<string, ReactNode> = {
   copy: (<><rect x="9" y="9" width="11" height="11" rx="1.5" /><path d="M5.5 15H5a1.5 1.5 0 0 1-1.5-1.5v-8A1.5 1.5 0 0 1 5 4h8A1.5 1.5 0 0 1 14.5 5.5V6" /></>),
   ban: (<><circle cx="12" cy="12" r="8.5" /><path d="m6 6 12 12" /></>),
   code: (<><path d="m8 7-5 5 5 5M16 7l5 5-5 5" /></>),
+  fileText: (<><path d="M6 2.5h8L19.5 8v13.5h-13.5v-19Z" /><path d="M13.5 2.5v6h6" /><path d="M9 13h6M9 16.5h6" /></>),
+  link: (<><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 1 0-6.4-6.4l-1.7 1.7" /><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 1 0 6.4 6.4l1.7-1.7" /></>),
 };
 
 export type IconName = keyof typeof PATHS;

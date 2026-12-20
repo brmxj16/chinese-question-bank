@@ -1,4 +1,4 @@
-// API Key 管理（owner 2026-12-18 定）：给 Muse / 外部工具留接口。
+// API Key 管理（站长 2026-12-18 定）：给 Muse / 外部工具留接口。
 // 拿着 api_key 就能调 /api/* 选题、出卷、录题，不用网页 cookie，也不必直连 D1。
 // 安全口径：
 // - 明文 key 只在创建时返回一次，库里只存 SHA-256 哈希 + 前缀（列表只显前缀）；
@@ -95,6 +95,8 @@ export async function verifyApiKey(env: Env, plain: string): Promise<AuthInfo | 
 /** 该请求需要的 scope；null 表示只允许网页登录（key 管理接口）。 */
 export function requiredScope(method: string, pathname: string): string | null {
   if (pathname === "/api/api-keys" || pathname.startsWith("/api/api-keys/")) return null;
+  // 原文公开链接生成/撤销只允许网页登录，api_key 不能开公开链接（防 key 泄露扩散原文）
+  if (/^\/api\/source-files\/\d+\/public-link$/.test(pathname)) return null;
   if (pathname === "/api/backup") return "backup";
   if (method === "GET" || method === "HEAD") return "read";
   if (pathname === "/api/basket" || pathname === "/api/papers" || pathname.startsWith("/api/papers/")) return "papers:write";
@@ -132,10 +134,10 @@ export async function createApiKey(c: Ctx) {
   const { plain, prefix, hash } = await generateApiKey();
   const row = await c.env.DB.prepare(
     `INSERT INTO api_keys(name,key_prefix,key_hash,scopes,status,expires_at,created_at,created_by)
-     VALUES(?,?,?,?,'active',?,?,'owner') RETURNING id`,
+     VALUES(?,?,?,?,'active',?,?,'站长') RETURNING id`,
   ).bind(name, prefix, hash, JSON.stringify(scopes), expiresAt, now()).first<any>();
   await c.env.DB.prepare(
-    "INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('api_key',?,'create',?,'owner',?)",
+    "INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('api_key',?,'create',?,'站长',?)",
   ).bind(row.id, JSON.stringify({ name, key_prefix: prefix, scopes, expires_at: expiresAt }), now()).run().catch(() => {});
   c.header("cache-control", "no-store");
   return c.json({
@@ -156,7 +158,7 @@ export async function revokeApiKey(c: Ctx) {
   if (row.status !== "active") return c.json({ ok: true, already: row.status });
   await c.env.DB.prepare("UPDATE api_keys SET status='revoked',revoked_at=? WHERE id=?").bind(now(), id).run();
   await c.env.DB.prepare(
-    "INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('api_key',?,'revoke',?,'owner',?)",
+    "INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('api_key',?,'revoke',?,'站长',?)",
   ).bind(id, JSON.stringify({ name: row.name }), now()).run().catch(() => {});
   return c.json({ ok: true, id, status: "revoked" });
 }
@@ -181,9 +183,10 @@ export async function apiDocs(c: Ctx) {
     scopes: SCOPE_LABELS,
     notes: [
       "read 含题目答案与解析，key 等同题库钥匙，不要外发；泄露立即在网页吊销。",
-      "api_key 不能管理 key 本身（增发/吊销只允许网页登录）。",
+      "api_key 不能管理 key 本身（增发/吊销只允许网页登录），也不能生成/撤销原文公开链接（只允许网页登录）。",
+      "录题时把原卷文件经 POST /api/source-files 上传并带 batch_id（整卷导入返回的 import_batch_id），管理页每题可查看原文；公开链接默认不开。",
       "选题出卷典型流程：GET /api/meta 看目录域 → GET /api/questions?catalog=&kp=&qtype=&diff=&q= 筛题 → POST /api/papers 建卷 → POST /api/papers/:id/items 批量插题（自动冻结快照、去重、算总分）→ GET /api/papers/:id 取卷 / GET /preview/:id?version=student|teacher 预览。",
-      "录题典型流程：整卷用 POST /api/import 一次导入（materials+questions+groups，题目带 stem_html 富文本、knowledge_names 按域建词、默认 draft）→ owner确认后 POST /api/questions/batch-publish 批量发布。单题也可用 POST /api/questions（带 stem_html/material_id/knowledge_names），复合题 POST /api/groups 可内联 material 与 children。富文本只保留排版标签与 emphasis-dot/punct-blank/poem-center 三个 class，服务端清洗。",
+      "录题典型流程：整卷用 POST /api/import 一次导入（materials+questions+groups，题目带 stem_html 富文本、knowledge_names 按域建词、默认 draft）→ 站长确认后 POST /api/questions/batch-publish 批量发布。单题也可用 POST /api/questions（带 stem_html/material_id/knowledge_names），复合题 POST /api/groups 可内联 material 与 children。富文本只保留排版标签与 emphasis-dot/punct-blank/poem-center 三个 class，服务端清洗。",
     ],
     endpoints: [
       ["GET", "/api/whoami", "read", "验 key、看身份与权限"],
@@ -219,6 +222,13 @@ export async function apiDocs(c: Ctx) {
       ["POST", "/api/catalog", "questions:write", "补目录节点 {parent_id,name,node_type}"],
       ["PUT", "/api/catalog/:id", "questions:write", "改目录节点"],
       ["POST", "/api/attachments", "questions:write", "上传附件 base64 {owner_type,owner_id,file_name,data_base64}"],
+      ["POST", "/api/source-files", "questions:write", "上传录题原文 base64（≤30MB）{file_name,mime_type,data_base64,batch_id}，挂导入批次供查看原文"],
+      ["GET", "/api/questions/:id/source", "read", "该题原文信息（文件名/原卷题号/页码/view_url/has_public_link）"],
+      ["GET", "/api/groups/:id/source", "read", "复合题原文信息"],
+      ["GET", "/api/source-files/:id/file", "read", "登录后查看原文文件（inline，PDF 浏览器内打开）"],
+      ["POST", "/api/source-files/:id/public-link", "cookie-only", "生成/取回原文公开链接（只允许网页登录，api_key 403）"],
+      ["DELETE", "/api/source-files/:id/public-link", "cookie-only", "撤销原文公开链接（只允许网页登录）"],
+      ["GET", "/public/source/:token", "public", "免登录查看原文（公开链接 token，无效/已撤销 404）"],
       ["POST", "/api/import", "questions:write", "整卷批量导入 {source_file,materials,questions,groups}，题目/组可带 section 板块"],
       ["POST", "/api/questions/tags", "questions:write", "批量打标签 {question_ids,group_ids,tags}，标签口径来源+用途+特色"],
       ["POST", "/api/questions/section", "questions:write", "批量定板块 {question_ids,group_ids,section}，板块固定7个：字词练习/句子练习/积累背诵/阅读理解/口语交际/习作表达/综合实践"],

@@ -110,3 +110,16 @@ export const createApiKey = (name: string, scopes: string[], expiresDays: number
     "/api/api-keys", json("POST", { name, scopes, expires_days: expiresDays }));
 export const revokeApiKey = (id: number) =>
   api<{ ok: boolean; status: string }>(`/api/api-keys/${id}/revoke`, { method: "POST" });
+
+// 查看原文（默认登录后查看；公开链接生成/撤销只允许网页登录）
+export interface SourceInfo {
+  id: number; batch_id: number | null; file_name: string; mime_type: string; size_bytes: number;
+  source_ref: string; source_no: string | null; page: number | null;
+  has_public_link: boolean; view_url: string;
+}
+export const fetchQuestionSource = (id: number) => api<{ source: SourceInfo }>(`/api/questions/${id}/source`);
+export const fetchGroupSource = (id: number) => api<{ source: SourceInfo }>(`/api/groups/${id}/source`);
+export const createPublicLink = (sourceFileId: number) =>
+  api<{ ok: boolean; has_public_link: boolean; public_url: string }>(`/api/source-files/${sourceFileId}/public-link`, { method: "POST" });
+export const revokePublicLink = (sourceFileId: number) =>
+  api<{ ok: boolean; has_public_link: boolean }>(`/api/source-files/${sourceFileId}/public-link`, { method: "DELETE" });

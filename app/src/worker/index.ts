@@ -1,4 +1,4 @@
-// owner语文题库 Worker（Hono）：选题组卷 + 试卷预览 + 题目管理（手动纠错）。
+// 站长语文题库 Worker（Hono）：选题组卷 + 试卷预览 + 题目管理（手动纠错）。
 // 批量录题由 Muse 对话完成，网页不做自动录题；Muse 经 API Key 调 /api/*（见 apikeys.ts）。
 import { Hono } from "hono";
 import type { AppEnv, Env } from "./types";
@@ -13,12 +13,16 @@ import { createKnowledge, createTag } from "./vocab";
 import { createGroup, updateGroup, deleteGroup, removeGroupItem } from "./groups";
 import { apiDocs, createApiKey, listApiKeys, revokeApiKey, whoami } from "./apikeys";
 import { assignSection, assignTags, createCatalogNode, createMaterial, getMaterial, importPaper, recordPaperUsage, updateCatalogNode, updateMaterial, uploadAttachment } from "./ingest";
+import { createPublicLink, getGroupSource, getPublicSource, getQuestionSource, getSourceFile, revokePublicLink, uploadSourceFile } from "./sourcefiles";
 import { SPA_HTML } from "./spa-html";
 import { scheduledCleanup } from "./cleanup";
 
 const app = new Hono<AppEnv>();
 
 app.onError((err, c) => c.json({ error: String((err as Error).message || err) }, 500));
+
+// 原文公开链接（免登录，token 即凭证；生成/撤销只允许网页登录，见 sourcefiles.ts）
+app.get("/public/source/:token", getPublicSource);
 
 // 登录 / 退出（不需鉴权）
 app.get("/login", handleLogin);
@@ -50,6 +54,12 @@ app.delete("/api/groups/:id", deleteGroup);
 app.delete("/api/groups/:id/items/:questionId", removeGroupItem);
 app.get("/api/attachments/:id", getAttachment);
 app.post("/api/attachments", uploadAttachment);
+app.post("/api/source-files", uploadSourceFile);
+app.get("/api/source-files/:id/file", getSourceFile);
+app.post("/api/source-files/:id/public-link", createPublicLink);
+app.delete("/api/source-files/:id/public-link", revokePublicLink);
+app.get("/api/questions/:id/source", getQuestionSource);
+app.get("/api/groups/:id/source", getGroupSource);
 app.post("/api/materials", createMaterial);
 app.get("/api/materials/:id", getMaterial);
 app.put("/api/materials/:id", updateMaterial);
@@ -126,7 +136,7 @@ app.all("*", async (c) => {
 
 export default {
   fetch: app.fetch,
-  // 每月 1 日清理回收站中删除超过 7 天的数据（owner 2026-12-18 定）
+  // 每月 1 日清理回收站中删除超过 7 天的数据（站长 2026-12-18 定）
   scheduled: async (_event: ScheduledEvent, env: Env, ctx: ExecutionContext) => {
     ctx.waitUntil(scheduledCleanup(env));
   },
