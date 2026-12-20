@@ -50,6 +50,13 @@ export async function questionsWithOptions(db: D1Database, rows: any[], options:
       "SELECT id,owner_type,owner_id,file_name,mime_type,sort_order FROM attachments WHERE owner_type='material' AND owner_id IN ({ph}) ORDER BY sort_order,id", mats) : [];
     attRows = [...qAtt, ...mAtt];
   } catch { /* 无附件表兜底 */ }
+  // 使用记录单遍聚合（禁止逐行相关子查询，行读随题量放大）
+  let usageMap: Record<number, any> = {};
+  try {
+    const ur = await queryIn(db,
+      "SELECT question_id, COUNT(*) AS used_count, MAX(used_at) AS last_used FROM usage_records WHERE question_id IN ({ph}) GROUP BY question_id", ids);
+    usageMap = Object.fromEntries(ur.map((u) => [u.question_id, u]));
+  } catch { /* 无使用记录表兜底 */ }
   for (const m of Object.values(materials) as any[])
     m.attachments = attRows.filter((a) => a.owner_type === "material" && a.owner_id === m.id);
   for (const r of rows) {
@@ -66,6 +73,8 @@ export async function questionsWithOptions(db: D1Database, rows: any[], options:
     r.tags = tagRows.filter((t) => t.question_id === r.id).map((t) => t.name);
     r.material = r.material_id ? materials[r.material_id] || null : null;
     r.difficulty_label = DIFF[r.difficulty] || "";
+    r.used_count = usageMap[r.id]?.used_count || 0;
+    r.last_used = usageMap[r.id]?.last_used || null;
   }
   return rows;
 }

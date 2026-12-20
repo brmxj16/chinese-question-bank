@@ -39,9 +39,7 @@ export async function loadGroups(db: D1Database, opts: { ids?: number[]; manage?
   let children: any[] = [];
   if (qids.length) {
     const rows = await queryIn(db,
-      `SELECT q.*, c.name AS catalog_name,
-        (SELECT COUNT(*) FROM usage_records u WHERE u.question_id=q.id) AS used_count,
-        (SELECT MAX(u.used_at) FROM usage_records u WHERE u.question_id=q.id) AS last_used
+      `SELECT q.*, c.name AS catalog_name
        FROM questions q LEFT JOIN catalog_nodes c ON c.id=q.catalog_node_id
        WHERE q.id IN ({ph}) AND q.deleted_at IS NULL ${opts.manage ? "" : "AND q.status='published'"}`,
       qids);

@@ -27,8 +27,16 @@ export const fetchMeta = () => api<Meta>("/api/meta");
 export const fetchQuestions = (params: URLSearchParams) =>
   api<{ questions: Question[]; groups: QuestionGroup[]; units: QuestionUnit[];
         matched_question_ids: number[];
-        stats: { matched_questions: number; matched_groups: number; matched_singles: number; units: number } }>(
+        stats: { matched_questions: number; matched_groups: number; matched_singles: number; units: number };
+        page: number; page_size: number; total_pages: number }>(
     "/api/questions?" + params.toString());
+// 批量发布「全选当前筛选全部」：只取命中 id（轻量接口，后端分页后前端无全量数据）
+export const fetchQuestionIds = (params: URLSearchParams) => {
+  const p = new URLSearchParams(params); p.set("ids_only", "1");
+  return api<{ group_ids: number[]; single_ids: number[];
+    stats: { matched_questions: number; matched_groups: number; matched_singles: number; units: number } }>(
+    "/api/questions?" + p.toString());
+};
 export const fetchBasket = () =>
   api<{ items: BasketItem[] }>("/api/basket");
 export const saveBasket = (items: BasketItem[]) => api("/api/basket", json("POST", { items }));

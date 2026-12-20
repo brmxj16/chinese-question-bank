@@ -7,10 +7,10 @@ import { annotateHasSource } from "./sourcefiles";
 type Ctx = Context<AppEnv>;
 
 /** GET /api/meta 筛选项与环境。计数全部单遍聚合+JS 汇总子树，避免每节点递归子查询
- *  把 D1 免费额度（500 万行读/天）一次刷爆（2026-12-19 事故）；结果 isolate 内缓存 60 秒。 */
+ *  把 D1 免费额度（500 万行读/天）一次刷爆（2026-12-19 事故）；结果 isolate 内缓存 5 分钟（目录/词表变更后最多延迟 5 分钟，换行读）。 */
 let metaCache: { at: number; body: any } | null = null;
 export async function meta(c: Ctx) {
-  if (metaCache && Date.now() - metaCache.at < 60_000) return c.json(metaCache.body);
+  if (metaCache && Date.now() - metaCache.at < 300_000) return c.json(metaCache.body);
   const db = c.env.DB;
   const [sections, catalog, kp, qtypes, tags, stats, qCat, qcCat, secCnt, kpCnt, tagCnt] = await Promise.all([
     db.prepare("SELECT id,code,name,sort_order FROM sections WHERE status='active' ORDER BY sort_order").all()
@@ -147,10 +147,12 @@ export async function listQuestions(c: Ctx) {
       : "EXISTS(SELECT 1 FROM question_tags qt JOIN tags t ON t.id=qt.tag_id WHERE qt.question_id=q.id AND t.name=?)");
     bind.push(p.get("tag"), ...(grouped ? [p.get("tag")] : []));
   }
-  let sql = `SELECT q.*, c.name AS catalog_name,
-    (SELECT COUNT(*) FROM usage_records u WHERE u.question_id=q.id) AS used_count,
-    (SELECT MAX(u.used_at) FROM usage_records u WHERE u.question_id=q.id) AS last_used
-    FROM questions q LEFT JOIN catalog_nodes c ON c.id=q.catalog_node_id WHERE ${where.join(" AND ")}`;
+  // 后端分页（2026-12-20 站长定）：先轻量查命中题 id/code/所属组算单元序列与总数，
+  // 只载入当前页单元完整数据。旧全量返回 500 题前端分页，396 题时每次刷新读几千行。
+  let sql = `SELECT q.id, q.code${grouped ? ", gi.group_id AS group_id, g.code AS group_code" : ""}
+    FROM questions q
+    ${grouped ? "LEFT JOIN question_group_items gi ON gi.question_id=q.id LEFT JOIN question_groups g ON g.id=gi.group_id AND g.deleted_at IS NULL" : ""}
+    WHERE ${where.join(" AND ")}`;
   const kw = (p.get("q") || "").trim();
   if (kw) {
     const like = "%" + kw + "%";
@@ -159,46 +161,82 @@ export async function listQuestions(c: Ctx) {
       OR EXISTS(SELECT 1 FROM question_tags qt JOIN tags t ON t.id=qt.tag_id WHERE qt.question_id=q.id AND t.name LIKE ?)
       OR EXISTS(SELECT 1 FROM sections sec WHERE sec.id=q.section_id AND sec.name LIKE ?)
       OR EXISTS(SELECT 1 FROM materials m WHERE m.id=q.material_id AND (m.title LIKE ? OR m.body_text LIKE ?))
-      ${grouped ? `OR EXISTS(SELECT 1 FROM question_group_items gi JOIN question_groups g ON g.id=gi.group_id
-        LEFT JOIN materials gm ON gm.id=g.material_id
-        WHERE gi.question_id=q.id AND g.deleted_at IS NULL
-          AND (g.code LIKE ? OR g.title LIKE ? OR g.stem_text LIKE ? OR gm.title LIKE ? OR gm.body_text LIKE ?))` : ""})`;
+      ${grouped ? `OR EXISTS(SELECT 1 FROM question_group_items gi2 JOIN question_groups g2 ON g2.id=gi2.group_id
+        LEFT JOIN materials gm ON gm.id=g2.material_id
+        WHERE gi2.question_id=q.id AND g2.deleted_at IS NULL
+          AND (g2.code LIKE ? OR g2.title LIKE ? OR g2.stem_text LIKE ? OR gm.title LIKE ? OR gm.body_text LIKE ?))` : ""})`;
     bind.push(like, like, like, like, like, like, like, like, like, ...(grouped ? [like, like, like, like, like] : []));
   }
-  sql += " ORDER BY q.code LIMIT 500";
-  const rows = (await db.prepare(sql).bind(...bind).all()).results as any[];
-  const matched = await questionsWithOptions(db, rows, { publishedVocabOnly: !manage });
-  const matchedIds = matched.map((q) => q.id);
-  const hasFilter = !!(kw || qtype || p.get("catalog") || p.get("kp") || p.get("diff") || p.get("tag") || (manage && p.get("status")));
+  const light = (await db.prepare(sql).bind(...bind).all()).results as any[];
+  const hasFilter = !!(kw || qtype || p.get("catalog") || p.get("kp") || p.get("diff") || p.get("tag") || p.get("section") || (manage && p.get("status")));
+  // 单元序列：复合题整组=1 单元（命中小题归组），单题=1 单元，按单元编号排序与旧口径一致
+  type UnitRef = { kind: "group" | "single"; id: number; code: string; matchedIds: number[] };
+  const unitMap = new Map<string, UnitRef>();
+  for (const r of light) {
+    if (r.group_id) {
+      const key = "g" + r.group_id;
+      if (!unitMap.has(key)) unitMap.set(key, { kind: "group", id: r.group_id, code: r.group_code || "", matchedIds: [] });
+      unitMap.get(key)!.matchedIds.push(r.id);
+    } else {
+      unitMap.set("q" + r.id, { kind: "single", id: r.id, code: r.code, matchedIds: [r.id] });
+    }
+  }
+  const unitRefs = [...unitMap.values()].sort((a, b) => String(a.code).localeCompare(String(b.code)));
+  const stats = {
+    matched_questions: light.length,
+    matched_groups: unitRefs.filter((u) => u.kind === "group").length,
+    matched_singles: unitRefs.filter((u) => u.kind === "single").length,
+    units: unitRefs.length,
+  };
+  // ids_only：批量发布「全选当前筛选全部」只要 id（轻量，行读≈命中题数）
+  if (p.get("ids_only") === "1") {
+    return c.json({
+      group_ids: unitRefs.filter((u) => u.kind === "group").map((u) => u.id),
+      single_ids: unitRefs.filter((u) => u.kind === "single").map((u) => u.id),
+      stats,
+    });
+  }
+  const pageSizeRaw = parseInt(p.get("page_size") || "", 10);
+  const pageSize = [20, 50, 100, 300].includes(pageSizeRaw) ? pageSizeRaw : (p.has("page") || p.has("page_size") ? 20 : Math.max(unitRefs.length, 1));
+  const totalPages = Math.max(1, Math.ceil(unitRefs.length / pageSize));
+  const page = Math.min(Math.max(1, parseInt(p.get("page") || "1", 10) || 1), totalPages);
+  const pageRefs = unitRefs.slice((page - 1) * pageSize, page * pageSize);
+  const pageGroupIds = pageRefs.filter((u) => u.kind === "group").map((u) => u.id);
+  const pageSingleIds = pageRefs.filter((u) => u.kind === "single").map((u) => u.id);
   let groups: any[] = [];
-  if (grouped) {
-    // 有筛选时只载入命中小题所属的组，不全量载入所有复合题
-    const hitGroupIds = hasFilter ? [...new Set(matched.map((q: any) => q.group_id).filter(Boolean))] : undefined;
-    const all = hasFilter && !hitGroupIds!.length ? [] : await loadGroups(db, { manage, ids: hitGroupIds });
-    groups = hasFilter
-      ? all.filter((g) => g.children.some((q: any) => matchedIds.includes(q.id)))
-      : all;
+  if (grouped && pageGroupIds.length) {
+    groups = await loadGroups(db, { manage, ids: pageGroupIds });
+    const refById = new Map(pageRefs.map((u) => [u.id, u]));
     for (const g of groups) {
-      g.matched_child_ids = hasFilter ? g.children.filter((q: any) => matchedIds.includes(q.id)).map((q: any) => q.id) : g.child_ids;
+      const ref = refById.get(g.id);
+      g.matched_child_ids = hasFilter ? (ref?.matchedIds || []).filter((id: number) => g.child_ids.includes(id)) : g.child_ids;
       g.matched_count = g.matched_child_ids.length;
     }
   }
-  // 查看原文：每题/每组标注 has_source（按导入批次关联 source_files，json_each 批量查）
-  await annotateHasSource(db, matched, groups);
-  const groupedChildIds = new Set(groups.flatMap((g) => g.child_ids));
-  const singles = matched.filter((q) => !groupedChildIds.has(q.id)).map((q) => ({ ...q, kind: "single" }));
-  const units = [...groups, ...singles].sort((a, b) => String(a.code).localeCompare(String(b.code)));
+  let singles: any[] = [];
+  if (pageSingleIds.length) {
+    const rows = (await db.prepare(
+      `SELECT q.*, c.name AS catalog_name FROM questions q LEFT JOIN catalog_nodes c ON c.id=q.catalog_node_id
+       WHERE q.id IN (SELECT value FROM json_each(?))`,
+    ).bind(JSON.stringify(pageSingleIds)).all()).results as any[];
+    singles = (await questionsWithOptions(db, rows, { publishedVocabOnly: !manage })).map((q: any) => ({ ...q, kind: "single" }));
+  }
+  await annotateHasSource(db, singles, groups);
+  const unitByKey = new Map<string, any>([
+    ...groups.map((g) => ["g" + g.id, g] as [string, any]),
+    ...singles.map((q) => ["q" + q.id, q] as [string, any]),
+  ]);
+  const units = pageRefs.map((u) => unitByKey.get((u.kind === "group" ? "g" : "q") + u.id)).filter(Boolean);
+  const pageMatchedIds = pageRefs.flatMap((u) => u.matchedIds);
   return c.json({
-    questions: matched,
+    questions: singles,
     groups,
     units,
-    matched_question_ids: matchedIds,
-    stats: {
-      matched_questions: matched.length,
-      matched_groups: groups.length,
-      matched_singles: singles.length,
-      units: units.length,
-    },
+    matched_question_ids: pageMatchedIds,
+    stats,
+    page,
+    page_size: pageSize,
+    total_pages: totalPages,
   });
 }
 

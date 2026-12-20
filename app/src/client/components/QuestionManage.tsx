@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GroupInput, Meta, Question, QuestionGroup, QuestionInput, QuestionUnit } from "../types";
-import { batchPublish, createPublicLink, createQuestion, fetchGroupSource, fetchQuestionSource, fetchQuestions, fetchRecycle, removeGroup, removeGroupItem, removeQuestion, restoreGroup, restoreQuestion, revokePublicLink, updateGroup, updateQuestion, type RecycleData, type SourceInfo } from "../api";
+import { batchPublish, createPublicLink, createQuestion, fetchGroupSource, fetchQuestionSource, fetchQuestionIds, fetchQuestions, fetchRecycle, removeGroup, removeGroupItem, removeQuestion, restoreGroup, restoreQuestion, revokePublicLink, updateGroup, updateQuestion, type RecycleData, type SourceInfo } from "../api";
 import { Button, Card, IconButton, Input, Select, TagList } from "./ui";
 import { Icon } from "./icons";
 import { DifficultyTag } from "./QuestionCard";
@@ -147,6 +147,8 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
 }) {
   const [rows, setRows] = useState<Question[]>([]);
   const [units, setUnits] = useState<QuestionUnit[]>([]);
+  const [totalUnits, setTotalUnits] = useState(0);
+  const seenUnitsRef = useRef(new Map<string, QuestionUnit>()); // 跨页已见单元（勾选计数/连带预估）
   const [matchStats, setMatchStats] = useState<{ matched_questions: number; matched_groups: number; matched_singles: number; units: number } | null>(null);
   const [openGroupIds, setOpenGroupIds] = useState<Set<number>>(new Set()); // 复合题默认折叠（站长 2026-12-18 03:31 新定），仅记录展开的组
   const hadChildFilterRef = useRef(false);
@@ -175,18 +177,19 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
   const [selQ, setSelQ] = useState<Set<number>>(new Set());
   const [selG, setSelG] = useState<Set<number>>(new Set());
   const [confirmPublish, setConfirmPublish] = useState(false);
+  const [allFilteredIds, setAllFilteredIds] = useState<{ group_ids: number[]; single_ids: number[] } | null>(null);
   const [recycle, setRecycle] = useState<RecycleData | null>(null); // 回收站（status=deleted 时）
   const [publishing, setPublishing] = useState(false);
   const clearSelection = useCallback(() => { setSelQ(new Set()); setSelG(new Set()); }, []);
   // 筛选变化清空勾选，避免把看不见的题误发布（翻页不清空，跨页勾选保留）
-  useEffect(() => { clearSelection(); }, [q, qtype, diff, status, catalog, bookId, kp, tag, section, subjectId, gradeId, clearSelection]);
+  useEffect(() => { clearSelection(); seenUnitsRef.current.clear(); setAllFilteredIds(null); }, [q, qtype, diff, status, catalog, bookId, kp, tag, section, subjectId, gradeId, clearSelection]);
   // 分页：筛选后题目单元（复合题整组算 1 单元）；筛选/搜索/目录/册别变化回到第 1 页
   const recycleUnits = status === "deleted" && recycle
     ? [...recycle.groups.map((g) => ({ kind: "group" as const, g })), ...recycle.singles.map((row) => ({ kind: "single" as const, row }))]
     : [];
-  const managePagination = usePagination(status === "deleted" ? recycleUnits.length : units.length,
+  const managePagination = usePagination(status === "deleted" ? recycleUnits.length : totalUnits,
     [q, qtype, diff, status, catalog, bookId, kp, tag, section, subjectId, gradeId].join("|"));
-  const pagedUnits = paginate(units, managePagination.page, managePagination.pageSize);
+  const pagedUnits = units; // 后端分页：units 即当前页
   const pagedRecycle = paginate(recycleUnits, managePagination.page, managePagination.pageSize);
 
   const load = useCallback(async () => {
@@ -198,10 +201,12 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
         return;
       }
       setRecycle(null);
-      const params = new URLSearchParams({ manage: "1", q, qtype, diff, status, catalog: catalog || bookId, kp, tag, section });
+      const params = new URLSearchParams({ manage: "1", q, qtype, diff, status, catalog: catalog || bookId, kp, tag, section, page: String(managePagination.page), page_size: String(managePagination.pageSize) });
       const d = await fetchQuestions(params);
       setRows(d.questions);
       setUnits(d.units || d.questions);
+      setTotalUnits(d.stats?.units ?? (d.units || []).length);
+      for (const u of d.units || []) seenUnitsRef.current.set((u.kind || "single") + u.id, u);
       setMatchStats(d.stats || null);
       // 复合题默认折叠只显组行摘要（站长 2026-12-18 03:31 新定，推翻此前默认展开）；
       // 例外：搜索/筛选命中小题时所属组默认展开并高亮（管理搜小题编号定位展开）。
@@ -217,7 +222,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
       setOpenMaterialId(null); // 单题材料维持默认折叠
     } catch (e) { fail("题目列表加载失败：" + (e as Error).message); }
     finally { setLoading(false); }
-  }, [q, qtype, diff, status, catalog, bookId, kp, tag, section, fail]);
+  }, [q, qtype, diff, status, catalog, bookId, kp, tag, section, fail, managePagination.page, managePagination.pageSize]);
 
   useEffect(() => { const t = setTimeout(load, 200); return () => clearTimeout(t); }, [load]);
   // 弹窗 Esc 关闭（不保存）
@@ -436,23 +441,26 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
       setSelQ((prev) => new Set([...prev, ...pageSingleIds]));
     }
   };
-  const allFilteredGroupIds = units.filter((u) => u.kind === "group").map((u) => u.id);
-  const allFilteredSingleIds = units.filter((u) => u.kind !== "group").map((u) => u.id);
-  const allFilteredSelected = units.length > 0
-    && allFilteredGroupIds.every((id) => selG.has(id)) && allFilteredSingleIds.every((id) => selQ.has(id));
-  const selectAllFiltered = () => {
-    setSelG((prev) => new Set([...prev, ...allFilteredGroupIds]));
-    setSelQ((prev) => new Set([...prev, ...allFilteredSingleIds]));
+  const allFilteredSelected = !!allFilteredIds
+    && allFilteredIds.group_ids.every((id) => selG.has(id)) && allFilteredIds.single_ids.every((id) => selQ.has(id));
+  const selectAllFiltered = async () => {
+    try {
+      const d = await fetchQuestionIds(new URLSearchParams({ manage: "1", q, qtype, diff, status, catalog: catalog || bookId, kp, tag, section }));
+      setAllFilteredIds(d);
+      setSelG((prev) => new Set([...prev, ...d.group_ids]));
+      setSelQ((prev) => new Set([...prev, ...d.single_ids]));
+    } catch (e) { fail("全选失败：" + (e as Error).message); }
   };
-  const childIdSet = new Set(units.flatMap((u) => (u.kind === "group" ? u.child_ids : [])));
+  const seenUnits = [...seenUnitsRef.current.values()];
+  const childIdSet = new Set(seenUnits.flatMap((u) => (u.kind === "group" ? u.child_ids : [])));
   const selSingles = [...selQ].filter((id) => !childIdSet.has(id)).length;
   const selChildren = [...selQ].filter((id) => childIdSet.has(id)).length;
   const selTotal = selQ.size + selG.size;
   // 确认弹窗预估：已发布将跳过；选中组连带未发布子题
-  const selGroups = units.filter((u): u is QuestionGroup => u.kind === "group" && selG.has(u.id));
+  const selGroups = seenUnits.filter((u): u is QuestionGroup => u.kind === "group" && selG.has(u.id));
   const cascadeKids = selGroups.flatMap((g) => g.children.filter((ch) => ch.status !== "published" && !selQ.has(ch.id)));
   const alreadyPublished = selGroups.filter((g) => g.status === "published").length
-    + units.flatMap((u) => (u.kind === "group" ? u.children : [u]))
+    + seenUnits.flatMap((u) => (u.kind === "group" ? u.children : [u]))
         .filter((row) => selQ.has(row.id) && row.status === "published").length;
   const doRestore = async (kind: "question" | "group", id: number, code: string) => {
     try {
@@ -810,7 +818,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
           <span className="flex-1" />
           {!allFilteredSelected && (
             <Button variant="ghost" onClick={selectAllFiltered} disabled={publishing}>
-              全选当前筛选全部（{units.length}）
+              全选当前筛选全部（{totalUnits}）
             </Button>
           )}
           <Button onClick={() => setConfirmPublish(true)} disabled={publishing}>
@@ -844,12 +852,12 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
 
       {status !== "deleted" && <div className="flex flex-wrap items-center gap-2 px-1">
         <div className="min-w-0 flex-1">
-          <Pagination total={units.length} page={managePagination.page} pageSize={managePagination.pageSize}
+          <Pagination total={totalUnits} page={managePagination.page} pageSize={managePagination.pageSize}
             onPage={managePagination.setPage} onPageSize={managePagination.setPageSize} />
         </div>
-        {units.length > pagedUnits.length && !allFilteredSelected && (
+        {totalUnits > pagedUnits.length && !allFilteredSelected && (
           <Button variant="ghost" className="px-2 py-0.5 text-[13px]" onClick={selectAllFiltered}>
-            全选当前筛选全部（{units.length}）
+            全选当前筛选全部（{totalUnits}）
           </Button>
         )}
       </div>}
@@ -986,7 +994,7 @@ export default function QuestionManage({ meta, onChanged, notify, fail }: {
           </tbody>
         </table>
         <div className="border-t border-line/60 px-2.5 py-1.5">
-          <Pagination total={units.length} page={managePagination.page} pageSize={managePagination.pageSize}
+          <Pagination total={totalUnits} page={managePagination.page} pageSize={managePagination.pageSize}
             onPage={managePagination.setPage} onPageSize={managePagination.setPageSize} />
           <p className="mt-1 text-xs text-muted">
             {matchStats ? `命中 ${matchStats.matched_questions} 小题，分布在 ${matchStats.matched_groups} 道复合题与 ${matchStats.matched_singles} 道单题` : `共 ${rows.length} 题`}

@@ -132,7 +132,7 @@ export async function savePaper(c: Ctx) {
 export async function listPapers(c: Ctx) {
   const rows = (
     await c.env.DB.prepare(
-      "SELECT p.*, (SELECT COUNT(*) FROM paper_items pi WHERE pi.paper_id=p.id) AS item_count FROM papers p ORDER BY p.id DESC LIMIT 100",
+      "SELECT p.*, COUNT(pi.id) AS item_count FROM papers p LEFT JOIN paper_items pi ON pi.paper_id=p.id GROUP BY p.id ORDER BY p.id DESC LIMIT 100",
     ).all()
   ).results;
   return c.json({ papers: rows });

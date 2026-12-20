@@ -11,7 +11,7 @@ import PapersPanel from "./components/PapersPanel";
 import QuestionManage from "./components/QuestionManage";
 import ApiKeysPanel from "./components/ApiKeysPanel";
 import FilterPanel from "./components/FilterPanel";
-import Pagination, { paginate, usePagination } from "./components/Pagination";
+import Pagination, { usePagination } from "./components/Pagination";
 import { Button, Card, IconButton, IconLink, Input, Select, Tag } from "./components/ui";
 import { Icon } from "./components/icons";
 import { qtypeLabel } from "../shared/qtype";
@@ -93,6 +93,7 @@ export default function App() {
   const [filters, setFilters] = useState<Filters>(emptyFilters);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [units, setUnits] = useState<QuestionUnit[]>([]);
+  const [totalUnits, setTotalUnits] = useState(0);
   const [matchStats, setMatchStats] = useState<{ matched_questions: number; matched_groups: number; matched_singles: number; units: number } | null>(null);
   const [onlyMatched, setOnlyMatched] = useState(false);
   const [basket, setBasket] = useState<BasketItem[]>([]);
@@ -113,8 +114,8 @@ export default function App() {
   const [newTagName, setNewTagName] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 分页：筛选后题目单元（复合题整组算 1 单元）；筛选/搜索/目录/册别变化回到第 1 页
-  const browsePagination = usePagination(units.length, JSON.stringify(filters) + "|" + bookId + "|" + onlyMatched);
-  const pagedUnits = paginate(units, browsePagination.page, browsePagination.pageSize);
+  const browsePagination = usePagination(totalUnits, JSON.stringify(filters) + "|" + bookId + "|" + onlyMatched);
+  const pagedUnits = units; // 后端分页：units 即当前页
 
   const catalog = useMemo(() => meta?.catalog ?? [], [meta]);
   const subjects = useMemo(() => catalog.filter((n) => n.node_type === "subject"), [catalog]);
@@ -124,12 +125,14 @@ export default function App() {
   const activeSubject = selectedPath.find((n) => n.node_type === "subject")?.name;
   const activeGrade = selectedPath.find((n) => n.node_type === "grade")?.name;
 
-  const loadQuestions = useCallback(async (f: Filters) => {
-    const d = await fetchQuestions(new URLSearchParams({ ...f }));
+  const loadQuestions = useCallback(async (f: Filters, page = 1, pageSize = browsePagination.pageSize) => {
+    const d = await fetchQuestions(new URLSearchParams({ ...f, page: String(page), page_size: String(pageSize) }));
     setQuestions(d.questions);
     setUnits(d.units || d.questions);
+    setTotalUnits(d.stats?.units ?? (d.units || []).length);
     setMatchStats(d.stats || null);
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [browsePagination.pageSize]);
   const loadPapers = useCallback(async () => setPapers((await fetchPapers()).papers), []);
 
   useEffect(() => {
@@ -140,13 +143,22 @@ export default function App() {
         setBasket(b.items.map((i) => ({ ...i, kind: i.kind || (i.group_id ? "group" : "single"), section: i.section || (i.group_id ? "阅读题" : "题目") })));
         const vols = m.catalog.filter((n) => n.node_type === "volume");
         if (vols.length) setBookId(String(vols[0].id));
-        await Promise.all([loadQuestions(emptyFilters), loadPapers()]);
+        await Promise.all([loadQuestions(emptyFilters, 1), loadPapers()]);
       } catch (e) {
         setError("加载失败：" + (e as Error).message);
       } finally { setLoading(false); }
     })();
   }, [loadQuestions, loadPapers]);
 
+  const browsePageRef = useRef("");
+  useEffect(() => {
+    const key = browsePagination.page + "/" + browsePagination.pageSize;
+    if (browsePageRef.current === key) return;
+    const first = browsePageRef.current === "";
+    browsePageRef.current = key;
+    if (!first) loadQuestions(filters, browsePagination.page, browsePagination.pageSize).catch((e) => setError("翻页失败：" + e.message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [browsePagination.page, browsePagination.pageSize]);
   useEffect(() => {
     if (view === "backup" && !backup) fetchBackup().then(setBackup).catch((e) => setError("备份状态加载失败：" + e.message));
   }, [view, backup]);
@@ -154,7 +166,7 @@ export default function App() {
   const applyFilters = (f: Filters, immediate = false) => {
     setFilters(f);
     if (timer.current) clearTimeout(timer.current);
-    const run = () => loadQuestions(f).catch((e) => setError("筛选失败：" + e.message));
+    const run = () => loadQuestions(f, 1).catch((e) => setError("筛选失败：" + e.message));
     if (immediate) run(); else timer.current = setTimeout(run, 250);
   };
   const go = (v: View) => {
@@ -208,7 +220,7 @@ export default function App() {
   };
   const onDeletePaper = async (id: number) => {
     await removePaper(id).catch((e) => setError("删除失败：" + e.message));
-    await loadPapers();
+    await Promise.all([loadQuestions(emptyFilters, 1), loadPapers()]);
   };
   const pickNode = (n: CatalogNode | null) =>
     applyFilters({ ...filters, catalog: n ? String(n.id) : "" }, true);
@@ -262,7 +274,7 @@ export default function App() {
         <div className="flex h-11 items-center gap-1.5 px-2.5 sm:px-3">
           <div className="flex items-center gap-2.5 pr-2">
             <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary font-song text-[15px] font-bold text-white">题</span>
-            <span className="text-[15px] font-semibold whitespace-nowrap">owner语文题库</span>
+            <span className="text-[15px] font-semibold whitespace-nowrap">站长语文题库</span>
             {meta && <Tag>{meta.env === "dev" ? "开发环境" : "生产环境"}</Tag>}
           </div>
           <nav className="hidden items-center gap-0.5 lg:flex">
@@ -300,7 +312,7 @@ export default function App() {
               <span className="pointer-events-none absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-cinnabar px-1 text-[10px] text-white">{basket.length}</span>
             )}
           </span>
-          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary font-song text-[13px] font-bold text-white" title="owner">刘</span>
+          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary font-song text-[13px] font-bold text-white" title="站长">刘</span>
           <IconLink icon="logout" label="退出登录" variant="quiet" href="/logout" />
         </div>
         {/* 页签栏 */}
@@ -354,7 +366,7 @@ export default function App() {
                 <Button variant="ghost" onClick={() => go("apikeys")}>API 接口</Button>
               </div>
               <p className="mt-2.5 text-[13px] leading-6 text-muted">
-                owner，流程：先在「我的试卷」新增试卷，再到题库浏览勾选题目批量插入；
+                站长，流程：先在「我的试卷」新增试卷，再到题库浏览勾选题目批量插入；
                 新题目把 PDF / Word 发给 Muse 对话录入，单题出错在「题目管理」手动改；
                 试卷确认后对话说一句「导出某份试卷」，即可拿到精修版 Word / PDF。
               </p>
@@ -406,7 +418,7 @@ export default function App() {
                 tag={filters.tag} onTag={(v) => applyFilters({ ...filters, tag: v }, true)} tags={meta?.tags ?? []}
                 section={filters.section} onSection={(v) => applyFilters({ ...filters, section: v }, true)} sections={meta?.sections ?? []}
                 q={filters.q} onQ={(v) => applyFilters({ ...filters, q: v })}
-                onSearch={() => loadQuestions(filters).catch((e) => setError(e.message))}
+                onSearch={() => loadQuestions(filters, browsePagination.page).catch((e) => setError(e.message))}
                 onReset={() => { setOnlyCurrentBook(false); applyFilters(emptyFilters, true); }}
                 footer={selectedPath.length > 0 && (
                   <p className="text-[13px] text-muted">
@@ -428,9 +440,9 @@ export default function App() {
                 <IconButton icon="plus" label="新增试卷" onClick={() => go("papers")} />
                 <IconButton icon="eraser" label="清空已选" disabled={!basket.length} onClick={() => persist([])} />
               </Card>
-              {/* 命中摘要放进顶部分页中间空白处（owner 2026-12-18 定），不单独占一行；底部不重复 */}
+              {/* 命中摘要放进顶部分页中间空白处（站长 2026-12-18 定），不单独占一行；底部不重复 */}
               <div className="mt-2">
-                <Pagination total={units.length} page={browsePagination.page} pageSize={browsePagination.pageSize}
+                <Pagination total={totalUnits} page={browsePagination.page} pageSize={browsePagination.pageSize}
                   onPage={browsePagination.setPage} onPageSize={browsePagination.setPageSize}
                   center={<>
                     {matchStats
@@ -459,7 +471,7 @@ export default function App() {
                 ))}
               </div>
               <div className="mt-2">
-                <Pagination total={units.length} page={browsePagination.page} pageSize={browsePagination.pageSize}
+                <Pagination total={totalUnits} page={browsePagination.page} pageSize={browsePagination.pageSize}
                   onPage={browsePagination.setPage} onPageSize={browsePagination.setPageSize} />
               </div>
             </section>
@@ -474,7 +486,7 @@ export default function App() {
 
         {view === "manage" && (
           <QuestionManage meta={meta} notify={setNotice} fail={setError}
-            onChanged={() => { refreshMeta(); loadQuestions(filters).catch(() => {}); }} />
+            onChanged={() => { refreshMeta(); loadQuestions(filters, browsePagination.page).catch(() => {}); }} />
         )}
 
         {view === "catalog" && (

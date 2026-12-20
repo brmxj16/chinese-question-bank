@@ -509,13 +509,16 @@ export async function listRecycle(c: Ctx) {
      FROM question_groups g LEFT JOIN catalog_nodes c ON c.id=g.catalog_node_id
      WHERE g.deleted_at IS NOT NULL ORDER BY g.deleted_at DESC`,
   ).all().catch(() => ({ results: [] as any[] }))).results as any[];
+  // 子题单遍查询（禁止逐组 N+1）
+  const recycleKids = groups.length ? (await db.prepare(
+    `SELECT i.group_id,q.id,q.code,q.status,q.deleted_at,q.stem_text,q.qtype,q.default_score,q.difficulty,q.catalog_node_id
+     FROM question_group_items i JOIN questions q ON q.id=i.question_id JOIN question_groups g ON g.id=i.group_id
+     WHERE i.group_id IN (SELECT value FROM json_each(?)) AND q.deleted_at IS NOT NULL AND q.deleted_at=g.deleted_at
+     ORDER BY i.group_id,i.sort_order`,
+  ).bind(JSON.stringify(groups.map((g) => g.id))).all().catch(() => ({ results: [] as any[] }))).results as any[] : [];
   for (const g of groups) {
     g.kind = "group";
-    g.children = (await db.prepare(
-      `SELECT q.id,q.code,q.status,q.deleted_at,q.stem_text,q.qtype,q.default_score,q.difficulty,q.catalog_node_id
-       FROM question_group_items i JOIN questions q ON q.id=i.question_id JOIN question_groups g ON g.id=i.group_id
-       WHERE i.group_id=? AND q.deleted_at IS NOT NULL AND q.deleted_at=g.deleted_at ORDER BY i.sort_order`,
-    ).bind(g.id).all().catch(() => ({ results: [] as any[] }))).results;
+    g.children = recycleKids.filter((k) => k.group_id === g.id);
     g.child_count = g.children.length;
   }
   const singles = (await db.prepare(
