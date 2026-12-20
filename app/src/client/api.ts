@@ -115,7 +115,7 @@ export const revokeApiKey = (id: number) =>
 export interface SourceInfo {
   id: number; batch_id: number | null; file_name: string; mime_type: string; size_bytes: number;
   source_ref: string; source_no: string | null; page: number | null;
-  has_public_link: boolean; view_url: string;
+  has_public_link: boolean; has_preview?: boolean; view_url: string; download_url?: string;
 }
 export const fetchQuestionSource = (id: number) => api<{ source: SourceInfo }>(`/api/questions/${id}/source`);
 export const fetchGroupSource = (id: number) => api<{ source: SourceInfo }>(`/api/groups/${id}/source`);

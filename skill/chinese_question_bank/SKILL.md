@@ -141,6 +141,10 @@ description: 站长私有语文题库的录题系统协议与组卷规范。录�
   （base64，questions:write）上传，带整卷导入返回的 `batch_id` 挂导入批次；
   题目经 `extra_json.import_batch_id` + `source_no`（+ 可选 `source_page` 页码）
   定位原文。存量补挂同理：按批次逐份补传。
+- DOCX 等浏览器不可渲染的原文，录题时同时转 PDF 预览版随 `preview_base64`
+  一并上传（或事后 `PUT /api/source-files/:id/preview` 补传）：「查看原文」
+  默认出预览版 inline 浏览器内打开，菜单「下载原文件」（`?download=1`）
+  才出原文件；公开链接同理。PDF 原文无需预览版。
 - 原文存 R2 `source-files/{id}/...`，`source_files` 表只存元数据；
   备份快照只带元数据（不带 R2 对象、不带 public_token），恢复需另行同步 R2。
 - Muse 不得自行生成公开链接；站长要分享原文时由他在网页操作，或明确授权后

@@ -11,6 +11,14 @@ type Ctx = Context<AppEnv>;
 
 const MAX_BYTES = 30 * 1024 * 1024; // 原文 ≤30MB
 
+function decodeBase64(b64: string): Uint8Array | null {
+if (!b64 || b64.length > Math.ceil(MAX_BYTES / 3) * 4 + 4) return null;
+try {
+const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+return bytes.length > MAX_BYTES? null: bytes;
+} catch { return null;}
+}
+
 async function audit(db: D1Database, id: number, action: string, detail: any, actor: string) {
 await db.prepare("INSERT INTO audit_log(entity_type,entity_id,action,detail_json,actor,created_at) VALUES('source_file',?,?,?,?,?)")
 .bind(id, action, JSON.stringify(detail), actor, now()).run().catch(() => {});
@@ -34,8 +42,10 @@ return Number.isInteger(p) && p > 0? p: null;
 async function sourceByBatch(db: D1Database, batchId: number | null) {
 if (!batchId) return null;
 return db.prepare(
+"SELECT id,batch_id,file_name,mime_type,size_bytes,public_token,preview_r2_key,preview_mime_type,created_at FROM source_files WHERE batch_id=? ORDER BY id DESC LIMIT 1",
+).bind(batchId).first<any>().catch(() => db.prepare(
 "SELECT id,batch_id,file_name,mime_type,size_bytes,public_token,created_at FROM source_files WHERE batch_id=? ORDER BY id DESC LIMIT 1",
-).bind(batchId).first<any>().catch(() => null);
+).bind(batchId).first<any>().catch(() => null));
 }
 
 const sourceInfo = (sf: any, extra: { source_ref?: string; source_no?: any; page?: number | null}) => ({
@@ -48,7 +58,9 @@ source_ref: extra.source_ref || "",
 source_no: extra.source_no?? null,
 page: extra.page?? null,
 has_public_link:!!sf.public_token,
+has_preview:!!sf.preview_r2_key,
 view_url: `/api/source-files/${sf.id}/file`,
+download_url: `/api/source-files/${sf.id}/file?download=1`,
 });
 
 /**
@@ -113,9 +125,20 @@ const row = await c.env.DB.prepare(
 const r2Key = `source-files/${row.id}/${fileName}`;
 await c.env.BUCKET.put(r2Key, bytes, { httpMetadata: { contentType: mime}});
 await c.env.DB.prepare("UPDATE source_files SET r2_key=? WHERE id=?").bind(r2Key, row.id).run();
-await audit(c.env.DB, row.id, "upload", { batch_id: batchId, file_name: fileName, size_bytes: bytes.length}, actor);
+// 可选 PDF 预览版（DOCX 等浏览器不可渲染格式）：一并上传，查看原文默认出预览
+let hasPreview = false;
+if (body.preview_base64) {
+const pv = decodeBase64(String(body.preview_base64));
+if (!pv) return c.json({ error: "preview_base64 不是合法 base64 或文件 >30MB"}, 400);
+const pvMime = String(body.preview_mime_type?? "application/pdf").slice(0, 100);
+const pvKey = `source-files/${row.id}/preview-${fileName.replace(/\.[^.]+$/, "")}.pdf`;
+await c.env.BUCKET.put(pvKey, pv, { httpMetadata: { contentType: pvMime}});
+await c.env.DB.prepare("UPDATE source_files SET preview_r2_key=?,preview_mime_type=? WHERE id=?").bind(pvKey, pvMime, row.id).run();
+hasPreview = true;
+}
+await audit(c.env.DB, row.id, "upload", { batch_id: batchId, file_name: fileName, size_bytes: bytes.length, has_preview: hasPreview}, actor);
 return c.json({
-source_file: { id: row.id, batch_id: batchId, file_name: fileName, mime_type: mime, size_bytes: bytes.length, sha256, has_public_link: false, view_url: `/api/source-files/${row.id}/file`},
+source_file: { id: row.id, batch_id: batchId, file_name: fileName, mime_type: mime, size_bytes: bytes.length, sha256, has_public_link: false, has_preview: hasPreview, view_url: `/api/source-files/${row.id}/file`, download_url: `/api/source-files/${row.id}/file?download=1`},
 }, 201);
 }
 
@@ -157,17 +180,38 @@ return c.json({ source: sourceInfo(sf, { source_ref: g.source_ref, source_no: so
 }
 
 async function serveSourceFile(c: Ctx, sf: any) {
-const obj = await c.env.BUCKET.get(sf.r2_key);
+const download = new URL(c.req.url).searchParams.get("download") === "1";
+// 默认出 PDF 预览版 inline 浏览器内打开（DOCX 原文件浏览器无法渲染会触发下载）；
+// ?download=1 出原文件 attachment。无预览时回退原文件 inline。
+const usePreview = !download && !!sf.preview_r2_key;
+const key = usePreview? sf.preview_r2_key: sf.r2_key;
+const obj = await c.env.BUCKET.get(key);
 if (!obj) return c.json({ error: "原文文件不存在（R2 对象缺失）"}, 404);
+const fileName = usePreview? sf.file_name.replace(/\.[^.]+$/, "") + ".pdf": sf.file_name;
 return new Response(obj.body, {
 headers: {
-"content-type": sf.mime_type || "application/octet-stream",
-// inline：PDF 在浏览器内打开；DOCX 等浏览器不支持预览的会自动下载
-"content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(sf.file_name)}`,
+"content-type": (usePreview? sf.preview_mime_type: sf.mime_type) || "application/octet-stream",
+"content-disposition": `${download? "attachment": "inline"}; filename*=UTF-8''${encodeURIComponent(fileName)}`,
 "cache-control": "private, no-store",
 "x-content-type-options": "nosniff",
 },
 });
+}
+
+/** PUT /api/source-files/:id/preview 给已有原文补传 PDF 预览版（questions:write） */
+export async function uploadSourcePreview(c: Ctx) {
+const id = +c.req.param("id")!;
+const sf = await c.env.DB.prepare("SELECT id,file_name FROM source_files WHERE id=?").bind(id).first<any>().catch(() => null);
+if (!sf) return c.json({ error: "原文不存在"}, 404);
+const body = (await c.req.json().catch(() => ({}))) as any;
+const pv = decodeBase64(String(body.preview_base64?? body.data_base64?? ""));
+if (!pv) return c.json({ error: "preview_base64 必填且文件 ≤30MB"}, 400);
+const pvMime = String(body.preview_mime_type?? body.mime_type?? "application/pdf").slice(0, 100);
+const pvKey = `source-files/${id}/preview-${sf.file_name.replace(/\.[^.]+$/, "")}.pdf`;
+await c.env.BUCKET.put(pvKey, pv, { httpMetadata: { contentType: pvMime}});
+await c.env.DB.prepare("UPDATE source_files SET preview_r2_key=?,preview_mime_type=? WHERE id=?").bind(pvKey, pvMime, id).run();
+await audit(c.env.DB, id, "preview_upload", { file_name: sf.file_name, size_bytes: pv.length}, actorOf(c.get("auth")));
+return c.json({ ok: true, id, has_preview: true, view_url: `/api/source-files/${id}/file`});
 }
 
 /** GET /api/source-files/:id/file 登录后查看原文（cookie 或 api_key read） */

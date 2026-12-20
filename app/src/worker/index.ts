@@ -13,7 +13,7 @@ import { createKnowledge, createTag } from "./vocab";
 import { createGroup, updateGroup, deleteGroup, removeGroupItem } from "./groups";
 import { apiDocs, createApiKey, listApiKeys, revokeApiKey, whoami } from "./apikeys";
 import { assignSection, assignTags, createCatalogNode, createMaterial, getMaterial, importPaper, recordPaperUsage, updateCatalogNode, updateMaterial, uploadAttachment } from "./ingest";
-import { createPublicLink, getGroupSource, getPublicSource, getQuestionSource, getSourceFile, revokePublicLink, uploadSourceFile } from "./sourcefiles";
+import { createPublicLink, getGroupSource, getPublicSource, getQuestionSource, getSourceFile, revokePublicLink, uploadSourceFile, uploadSourcePreview } from "./sourcefiles";
 import { SPA_HTML } from "./spa-html";
 import { scheduledCleanup } from "./cleanup";
 
@@ -55,6 +55,7 @@ app.delete("/api/groups/:id/items/:questionId", removeGroupItem);
 app.get("/api/attachments/:id", getAttachment);
 app.post("/api/attachments", uploadAttachment);
 app.post("/api/source-files", uploadSourceFile);
+app.put("/api/source-files/:id/preview", uploadSourcePreview);
 app.get("/api/source-files/:id/file", getSourceFile);
 app.post("/api/source-files/:id/public-link", createPublicLink);
 app.delete("/api/source-files/:id/public-link", revokePublicLink);

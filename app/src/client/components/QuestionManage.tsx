@@ -67,7 +67,7 @@ function SourceButton({ kind, id, hasSource, notify, fail }: {
   };
   const view = () => {
     if (!info) return;
-    const frag = info.page && /pdf/i.test(info.mime_type + info.file_name) ? `#page=${info.page}` : "";
+    const frag = info.page && (info.has_preview || /pdf/i.test(info.mime_type + info.file_name)) ? `#page=${info.page}` : "";
     window.open(info.view_url + frag, "_blank", "noopener");
     setOpen(false);
   };
@@ -119,6 +119,10 @@ function SourceButton({ kind, id, hasSource, notify, fail }: {
             )}
             <button type="button" role="menuitem" className={itemCls} disabled={!info} onClick={view}>
               <Icon name="eye" size={15} />查看原文
+            </button>
+            <button type="button" role="menuitem" className={itemCls} disabled={!info}
+              onClick={() => { if (info) { window.open(info.download_url || `${info.view_url}?download=1`, "_blank", "noopener"); setOpen(false); } }}>
+              <Icon name="insert" size={15} />下载原文件
             </button>
             <button type="button" role="menuitem" className={itemCls} disabled={!info || busy} onClick={copyPublic}>
               <Icon name="link" size={15} />{info?.has_public_link ? "复制公开链接" : "生成并复制公开链接"}
