@@ -12,7 +12,7 @@ let metaCache: { at: number; body: any } | null = null;
 export async function meta(c: Ctx) {
   if (metaCache && Date.now() - metaCache.at < 300_000) return c.json(metaCache.body);
   const db = c.env.DB;
-  const [sections, catalog, kp, qtypes, tags, stats, qCat, qcCat, secCnt, kpCnt, tagCnt] = await Promise.all([
+  const [sections, catalog, kp, qtypes, tags, stats, qCat, secCnt, kpCnt, tagCnt] = await Promise.all([
     db.prepare("SELECT id,code,name,sort_order FROM sections WHERE status='active' ORDER BY sort_order").all()
       .catch(() => ({ results: [] as any[] })),
     db.prepare("SELECT id,parent_id,node_type,name,sort_order,extra_json FROM catalog_nodes ORDER BY parent_id,sort_order,id").all(),
@@ -31,10 +31,17 @@ export async function meta(c: Ctx) {
               JOIN questions q ON q.id=gi.question_id
               WHERE g.status='published' AND g.deleted_at IS NULL AND q.status='published' AND q.deleted_at IS NULL) AS group_children`)
       .first<any>().catch(() => null),
-    db.prepare("SELECT catalog_node_id AS node, COUNT(*) AS n FROM questions WHERE status='published' AND deleted_at IS NULL AND catalog_node_id IS NOT NULL GROUP BY catalog_node_id").all()
-      .catch(() => ({ results: [] as any[] })),
-    db.prepare(`SELECT qc.catalog_node_id AS node, COUNT(DISTINCT qc.question_id) AS n FROM question_catalogs qc
-      JOIN questions q ON q.id=qc.question_id WHERE q.status='published' AND q.deleted_at IS NULL GROUP BY qc.catalog_node_id`).all()
+    // 直挂与 question_catalogs（含主归属镜像+跨课文多归属）先 UNION 去重再计数，
+    // 两边直接相加会把每题算两遍（曾致目录计数翻倍）
+    db.prepare(`SELECT node, COUNT(DISTINCT question_id) AS n FROM (
+        SELECT catalog_node_id AS node, id AS question_id FROM questions
+          WHERE status='published' AND deleted_at IS NULL AND catalog_node_id IS NOT NULL
+        UNION
+        SELECT qc.catalog_node_id, qc.question_id FROM question_catalogs qc
+          JOIN questions q ON q.id=qc.question_id
+          WHERE q.status='published' AND q.deleted_at IS NULL
+      ) GROUP BY node`).all()
+      .catch(() => db.prepare("SELECT catalog_node_id AS node, COUNT(*) AS n FROM questions WHERE status='published' AND deleted_at IS NULL AND catalog_node_id IS NOT NULL GROUP BY catalog_node_id").all())
       .catch(() => ({ results: [] as any[] })),
     db.prepare("SELECT section_id AS k, COUNT(*) AS n FROM questions WHERE status='published' AND deleted_at IS NULL AND section_id IS NOT NULL GROUP BY section_id").all()
       .catch(() => ({ results: [] as any[] })),
@@ -49,7 +56,7 @@ export async function meta(c: Ctx) {
   const byId = new Map(catalogRows.map((n) => [n.id, n]));
   // 子树题量：直挂计数沿父链上卷（近似去重口径与旧版一致到节点层级）
   const direct = new Map<number, number>();
-  for (const r of [...(qCat.results as any[]), ...(qcCat.results as any[])])
+  for (const r of qCat.results as any[])
     direct.set(r.node, (direct.get(r.node) || 0) + r.n);
   for (const n of catalogRows) {
     let cur: any = n; const add = direct.get(n.id) || 0;
